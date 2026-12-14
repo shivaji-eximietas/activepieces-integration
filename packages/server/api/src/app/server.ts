@@ -1,20 +1,24 @@
 import path from 'path'
-import { ApEnvironment, apId, ApMultipartFile, maxSocketHttpBufferSizeBytes, spreadIfDefined } from '@activepieces/shared'
+import { apId, isNil, spreadIfDefined } from '@activepieces/core-utils'
+import { apLogger, evlogFastify, posthogConfig, useWideEventLogger, wideEvent } from '@activepieces/server-utils'
+import { ApEnvironment, maxSocketHttpBufferSizeBytes } from '@activepieces/shared'
 import cors from '@fastify/cors'
 import formBody from '@fastify/formbody'
-import fastifyMultipart, { MultipartFile } from '@fastify/multipart'
+import fastifyHttpProxy from '@fastify/http-proxy'
+import fastifyMultipart from '@fastify/multipart'
 import fastifyStatic from '@fastify/static'
-import fastify, { FastifyInstance } from 'fastify'
+import fastify, { FastifyInstance, FastifyRequest } from 'fastify'
 import { fastifyRawBody } from 'fastify-raw-body'
 import fastifySocketIO from 'fastify-socket'
 import { validatorCompiler } from 'fastify-type-provider-zod'
 import qs from 'qs'
 import { Socket } from 'socket.io'
 import { getAdapter, setupApp } from './app'
+import { oidcDiscoveryController } from './core/security/oidc/oidc-discovery.controller'
 import { websocketService } from './core/websockets.service'
 import { healthModule } from './health/health.module'
 import { embedSecurity } from './helper/embed-security'
-import { errorHandler } from './helper/error-handler'
+import { enrichWideEventWithError, errorHandler } from './helper/error-handler'
 import { exceptionHandler } from './helper/exception-handler'
 import { networkUtils } from './helper/network-utils'
 import { rejectedPromiseHandler } from './helper/promise-handler'
@@ -22,6 +26,7 @@ import { system } from './helper/system/system'
 import { AppSystemProp } from './helper/system/system-props'
 import { mcpOAuthHttpController, mcpPlatformHttpController } from './mcp/oauth/mcp-oauth.controller'
 import { mcpOAuthRootModule } from './mcp/oauth/mcp-oauth.module'
+import { platformAdminApi } from './mcp/platform-admin/platform-admin-api'
 
 
 export let app: FastifyInstance | undefined = undefined
@@ -30,13 +35,16 @@ export const setupServer = async (): Promise<FastifyInstance> => {
     app = await setupBaseApp()
 
     // MCP OAuth endpoints at domain root (required by MCP spec)
+    // OIDC discovery endpoints at domain root (required by OIDC spec)
     if (system.isApp()) {
         await app.register(mcpOAuthRootModule)
         await app.register(mcpOAuthHttpController, { prefix: '/mcp' })
         await app.register(mcpPlatformHttpController, { prefix: '/mcp/platform' })
+        await app.register(oidcDiscoveryController)
     }
 
     await app.register(async (apiApp) => {
+        platformAdminApi.collectRoutes(apiApp)
         await apiApp.register(healthModule)
         if (system.isApp()) {
             await setupApp(apiApp)
@@ -58,7 +66,39 @@ export const setupServer = async (): Promise<FastifyInstance> => {
                 .catch(() => next(new Error('Authentication error')))
         })
         app.io.on('connection', (socket: Socket) => rejectedPromiseHandler(websocketService.init(socket, app!.log), app!.log))
-        app.io.on('disconnect', (socket: Socket) => rejectedPromiseHandler(websocketService.onDisconnect(socket), app!.log))
+    }
+
+    if (system.isApp()) {
+        const posthogIngestionHost = posthogConfig.host
+        const posthogAssetsHost = 'https://us-assets.i.posthog.com'
+        await app.register(async (ingestScope) => {
+            ingestScope.removeAllContentTypeParsers()
+            ingestScope.addContentTypeParser('*', (_request, payload, done) => {
+                done(null, payload)
+            })
+            await ingestScope.register(fastifyHttpProxy, {
+                upstream: '',
+                prefix: '/ingest',
+                rewritePrefix: '',
+                replyOptions: {
+                    getUpstream: (originalReq) => {
+                        const url = originalReq.url ?? ''
+                        const isAsset = url.includes('/static') || url.includes('/array')
+                        return isAsset ? posthogAssetsHost : posthogIngestionHost
+                    },
+                    rewriteRequestHeaders: (originalReq, headers) => {
+                        const forwardedFor = originalReq.headers['x-forwarded-for']
+                        if (forwardedFor === undefined) {
+                            return headers
+                        }
+                        return {
+                            ...headers,
+                            'x-forwarded-for': Array.isArray(forwardedFor) ? forwardedFor.join(', ') : forwardedFor,
+                        }
+                    },
+                },
+            })
+        })
     }
 
     const environment = system.get(AppSystemProp.ENVIRONMENT)
@@ -66,16 +106,16 @@ export const setupServer = async (): Promise<FastifyInstance> => {
         const frontendPath = path.resolve(process.cwd(), 'dist/packages/web')
         await app.register(fastifyStatic, {
             root: frontendPath,
-            setHeaders: (res, filepath) => {
+            setHeaders: (reply, filepath) => {
                 const normalized = filepath.replace(/\\/g, '/')
                 if (normalized.endsWith('.html')) {
-                    void res.setHeader('Cache-Control', 'no-cache')
+                    void reply.header('Cache-Control', 'no-cache')
                 }
                 else if (normalized.includes('/assets/')) {
-                    void res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+                    void reply.header('Cache-Control', 'public, max-age=31536000, immutable')
                 }
                 else {
-                    void res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate')
+                    void reply.header('Cache-Control', 'public, max-age=0, must-revalidate')
                 }
             },
         })
@@ -94,15 +134,14 @@ export const setupServer = async (): Promise<FastifyInstance> => {
         return reply.code(404).send({ statusCode: 404, error: 'Not Found', message: 'Route not found' })
     })
 
-    app.addHook('onSend', async (request, reply) => {
+    app.addHook('onSend', (request, reply, payload, done) => {
         void reply.header('X-Content-Type-Options', 'nosniff')
         void reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload')
-        if (!reply.hasHeader('Content-Security-Policy')) {
-            const frameAncestors = await embedSecurity(request.log).getFrameAncestorsHeader({
-                hostname: networkUtils.getRequestHost(request),
-            })
+        const frameAncestors = frameAncestorsByRequest.get(request)
+        if (!reply.hasHeader('Content-Security-Policy') && !isNil(frameAncestors)) {
             void reply.header('Content-Security-Policy', frameAncestors)
         }
+        done(null, payload)
     })
 
     return app
@@ -138,17 +177,13 @@ async function setupBaseApp(): Promise<FastifyInstance> {
         }
     })
 
+    // No attachFieldsToBody: consumers read files/fields explicitly via request.file()/parts(),
+    // so large uploads (webhook files) can stream to storage instead of being buffered whole.
+    // A route whose schema expects ApMultipartFile on the body must attach
+    // attachMultipartFieldsToBody (helper/multipart-body.ts) itself, or its validation will fail.
     await app.register(fastifyMultipart, {
-        attachFieldsToBody: 'keyValues',
-        async onFile(part: MultipartFile) {
-            const apFile: ApMultipartFile = {
-                filename: part.filename,
-                data: await part.toBuffer(),
-                type: 'file',
-                mimetype: part.mimetype,
-            };
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            (part as any).value = apFile
+        limits: {
+            fileSize: fileSizeLimit * 1024 * 1024,
         },
     })
     exceptionHandler.initializeSentry(system.get(AppSystemProp.SENTRY_DSN))
@@ -164,6 +199,12 @@ async function setupBaseApp(): Promise<FastifyInstance> {
 
     await app.register(formBody, { parser: (str) => qs.parse(str) })
     app.setErrorHandler(errorHandler)
+    app.addHook('onRequest', async (request) => {
+        const frameAncestors = await embedSecurity(request.log).getFrameAncestorsHeader({
+            hostname: networkUtils.getRequestHost(request),
+        })
+        frameAncestorsByRequest.set(request, frameAncestors)
+    })
     await app.register(cors, {
         origin: '*',
         exposedHeaders: ['*'],
@@ -173,10 +214,51 @@ async function setupBaseApp(): Promise<FastifyInstance> {
     app.addContentTypeParser(
         'application/vnd.surveymonkey.response.v1+json',
         { parseAs: 'string' },
-        app.getDefaultJsonParser('ignore', 'ignore'),
+        app.getDefaultJsonParser('error', 'ignore'),
     )
+
+    // Forward the generated request id (req_<apId>) into the header the evlog plugin reads.
+    // This hook runs before the evlog plugin's own onRequest hook so the id is available.
+    app.addHook('onRequest', (request, _reply, done) => {
+        request.headers['x-request-id'] = request.id
+        done()
+    })
+
+    // Fastify runs onError hooks before the custom error handler, and the evlog
+    // plugin emits (seals) the wide event from its own onError hook — so error
+    // enrichment must happen here, before the plugin's hook, not in errorHandler.
+    app.addHook('onError', (_request, _reply, error, done) => {
+        enrichWideEventWithError(error)
+        done()
+    })
+
+    await app.register(evlogFastify, {
+        exclude: [
+            '/api/v1/health',
+            '/api/v1/health/',
+        ],
+    })
+
+    // After evlog has set up its AsyncLocalStorage context, attach a structured
+    // FastifyBaseLogger to request.log so downstream code sees pino-compatible fields,
+    // and expose the wide-event logger for tenant-context enrichment in app.ts.
+    app.addHook('onRequest', (request, _reply, done) => {
+        try {
+            const wide = useWideEventLogger()
+            const structuredLog = apLogger.create({ bindings: {} })
+            Object.assign(request, { log: structuredLog })
+            wideEvent.run({ logger: wide, fn: () => done() })
+        }
+        catch {
+            // useWideEventLogger throws when the route is excluded from evlog (e.g. health check)
+            done()
+        }
+    })
+
     return app
 }
+
+const frameAncestorsByRequest = new WeakMap<FastifyRequest, string>()
 
 const STATIC_FILE_EXTENSIONS = new Set(['.js', '.css', '.map', '.json', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.woff', '.woff2', '.ttf', '.eot'])
 

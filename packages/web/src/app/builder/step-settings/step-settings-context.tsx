@@ -1,3 +1,4 @@
+import { setAtPath } from '@activepieces/core-utils';
 import {
   PieceMetadataModel,
   PiecePropertyMap,
@@ -5,7 +6,6 @@ import {
 } from '@activepieces/pieces-framework';
 import {
   FlowAction,
-  setAtPath,
   FlowTrigger,
   PropertyExecutionType,
 } from '@activepieces/shared';
@@ -41,6 +41,8 @@ const createUpdatedSchemaKey = (propertyKey: string) => {
 export type StepSettingsContextState = {
   selectedStep: FlowAction | FlowTrigger;
   pieceModel: PieceMetadataModel | undefined;
+  pieceModelLoading: boolean;
+  pieceModelNotFound: boolean;
   formSchema: ZodObject<any>;
   updateFormSchema: (key: string, newFieldSchema: PiecePropertyMap) => void;
   updatePropertySettingsSchema: (
@@ -53,6 +55,8 @@ export type StepSettingsContextState = {
 export type StepSettingsProviderProps = {
   selectedStep: FlowAction | FlowTrigger;
   pieceModel: PieceMetadataModel | undefined;
+  pieceModelLoading: boolean;
+  pieceModelNotFound: boolean;
   children: ReactNode;
 };
 
@@ -63,6 +67,8 @@ const StepSettingsContext = createContext<StepSettingsContextState | undefined>(
 export const StepSettingsProvider = ({
   selectedStep,
   pieceModel,
+  pieceModelLoading,
+  pieceModelNotFound,
   children,
 }: StepSettingsProviderProps) => {
   const [formSchema, setFormSchema] = useState<ZodObject<any>>(
@@ -119,6 +125,8 @@ export const StepSettingsProvider = ({
       value={{
         selectedStep,
         pieceModel,
+        pieceModelLoading,
+        pieceModelNotFound,
         formSchema,
         updateFormSchema,
         updatePropertySettingsSchema,

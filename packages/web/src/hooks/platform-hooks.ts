@@ -1,4 +1,5 @@
-import { PlatformWithoutSensitiveData } from '@activepieces/shared';
+import { isNil } from '@activepieces/core-utils';
+import { newMemberSettingsUtils, PlatformResponse } from '@activepieces/shared';
 import {
   QueryClient,
   useMutation,
@@ -9,23 +10,25 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { platformApi } from '@/api/platforms-api';
+import { internalErrorToast } from '@/components/ui/sonner';
 import { authenticationSession } from '@/lib/authentication-session';
 
 import { flagsHooks } from './flags-hooks';
 
 export const platformHooks = {
-  useDeleteAccount: () => {
+  useDeletePlatform: () => {
     const navigate = useNavigate();
+    const { platform } = platformHooks.useCurrentPlatform();
     return useMutation({
       mutationFn: async () => {
-        await platformApi.deleteAccount();
+        await platformApi.deletePlatform();
       },
       onSuccess: () => {
-        toast.success(t('Account deleted successfully'));
         navigate('/sign-in');
       },
-      onError: () => {
-        toast.error(t('Failed to delete account. Please try again.'));
+      meta: {
+        inlineError: true,
+        success: { verb: 'deleted', name: platform.name },
       },
     });
   },
@@ -34,7 +37,7 @@ export const platformHooks = {
     const query = useSuspenseQuery({
       queryKey: ['platform', currentPlatformId],
       queryFn: platformApi.getCurrentPlatform,
-      staleTime: Infinity,
+      staleTime: 10 * 1000,
     });
     return {
       platform: query.data,
@@ -43,19 +46,35 @@ export const platformHooks = {
       },
       setCurrentPlatform: (
         queryClient: QueryClient,
-        platform: PlatformWithoutSensitiveData,
+        platform: PlatformResponse,
       ) => {
         queryClient.setQueryData(['platform', currentPlatformId], platform);
       },
     };
   },
-  useUpdateLisenceKey: (queryClient: QueryClient) => {
+  useNewMemberSettings: () => {
+    const { platform } = platformHooks.useCurrentPlatform();
+    return {
+      personalProjectsActive: newMemberSettingsUtils.personalProjectsActive({
+        autoCreatePersonalProjects: platform.autoCreatePersonalProjects,
+        projectRolesEnabled: platform.plan.projectRolesEnabled,
+      }),
+      activeDefaultProjectIds: newMemberSettingsUtils.activeDefaultProjectIds({
+        defaultProjectIds: platform.defaultProjectIds,
+        projectRolesEnabled: platform.plan.projectRolesEnabled,
+      }),
+    };
+  },
+  useUpdateLisenceKey: ({
+    queryClient,
+    messages,
+  }: UseUpdateLicenseKeyParams) => {
     const currentPlatformId = authenticationSession.getPlatformId();
 
     return useMutation({
       mutationFn: async (tempLicenseKey: string) => {
         if (tempLicenseKey.trim() === '') return;
-        await platformApi.verifyLicenseKey(tempLicenseKey.trim());
+        await platformApi.activateLicenseKey(tempLicenseKey.trim());
       },
       onSuccess: () => {
         queryClient.invalidateQueries({
@@ -64,11 +83,38 @@ export const platformHooks = {
         queryClient.invalidateQueries({
           queryKey: flagsHooks.queryKey,
         });
-        toast.success(t('License activated successfully!'));
+        queryClient.invalidateQueries({
+          queryKey: ['platform-billing-subscription'],
+        });
+        const successMessage =
+          messages?.success === undefined
+            ? t('License activated successfully!')
+            : messages.success;
+        if (!isNil(successMessage)) {
+          toast.success(successMessage);
+        }
       },
-      onError: () => {
-        toast.error(t('Activation failed, invalid license key'));
+      onError: (error) => {
+        const errorMessage =
+          messages?.error === undefined
+            ? t("Couldn't activate license")
+            : messages.error;
+        if (!isNil(errorMessage)) {
+          internalErrorToast({
+            error,
+            title: errorMessage,
+            fallback: t('Check the license key and try again.'),
+          });
+        }
       },
     });
   },
+};
+
+export type UseUpdateLicenseKeyParams = {
+  queryClient: QueryClient;
+  messages?: {
+    success?: string | null;
+    error?: string | null;
+  };
 };

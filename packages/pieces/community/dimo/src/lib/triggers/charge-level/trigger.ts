@@ -5,13 +5,14 @@ import { DimoClient, getNumberExpression } from '../../common/helpers';
 import { CreateWebhookParams, WebhookInfo, WebhookPayload } from '../../common/types';
 import { TriggerField } from '../../common/constants';
 import { operatorStaticDropdown, verificationTokenInput } from '../../common/props';
-import { WebhookHandshakeStrategy } from '@activepieces/shared';
+import { WebhookHandshakeStrategy } from '@activepieces/pieces-framework';
 
 const TRIGGER_KEY = 'dimo-charge-level-trigger';
 
 export const chargeLevelTrigger = createTrigger({
 	auth: dimoAuth,
 	name: 'charge-level-trigger',
+	classification: 'READ',
 	displayName: 'Charge Level Trigger',
 	description: 'Triggers when vehicle battery charge level meets the specified condition.',
 	aiMetadata: {

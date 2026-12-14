@@ -2,7 +2,7 @@ import { createAction, Property } from '@activepieces/pieces-framework';
 import { HttpMethod, propsValidation } from '@activepieces/pieces-common';
 import { edenAiApiCall } from '../common/client';
 import { createStaticDropdown } from '../common/providers';
-import { z } from 'zod';
+import * as z from 'zod/mini'
 import { edenAiAuth } from '../..';
 
 const IMAGE_GENERATION_PROVIDERS = [
@@ -69,32 +69,38 @@ function normalizeImageGenerationResponse(provider: string, response: any) {
 export const imageGenerationAction = createAction({
   auth: edenAiAuth,
   name: 'image_generation',
-  displayName: 'Image Generation',
-  description: 'Create images from text prompts using Eden AI. Supports multiple providers, models, and resolutions.',
+  classification: 'READ',
+  displayName: 'Generate Image',
+  description: 'Create images from a text description.',
   audience: 'both',
   aiMetadata: {
     description:
       'Generate one or more images from a text prompt via Eden AI, routed to a chosen provider (OpenAI/DALL-E, StabilityAI, Replicate, Amazon, Leonardo, and others) at a selected resolution. Use it for text-to-image creation when you want provider/model choice behind a single call. Requires a provider, prompt, and resolution; image count defaults to 1. Generative and non-deterministic, but stateless — repeating the call creates no extra side effect.',
     idempotent: true,
   },
+  propertyGroups: [
+    { key: 'image', display: 'section', label: 'Image', icon: 'text', props: ['text', 'resolution', 'num_images'] },
+    { key: 'ai_model', display: 'section', label: 'AI Provider', icon: 'code', props: ['provider', 'model'] },
+  ],
   props: {
     provider: Property.Dropdown({
       auth: edenAiAuth,
       displayName: 'Provider',
-      description: 'The AI provider to use for image generation.',
+      description: 'The AI service that runs this step.',
       required: true,
       refreshers: [],
       options: createStaticDropdown(IMAGE_GENERATION_PROVIDERS),
     }),
     text: Property.LongText({
       displayName: 'Prompt',
-      description: 'Description of the desired image(s). Be specific and descriptive for best results.',
+      description: 'Describe the image you want.',
+      placeholder: 'A watercolor fox in a snowy forest',
       required: true,
     }),
     resolution: Property.Dropdown({
       auth: edenAiAuth,
       displayName: 'Resolution',
-      description: 'The image resolution (e.g., 512x512, 1024x1024).',
+      description: 'Image size in pixels. Not every model supports every size.',
       required: true,
       refreshers: [],
       options: createStaticDropdown(IMAGE_GENERATION_RESOLUTIONS),
@@ -102,14 +108,14 @@ export const imageGenerationAction = createAction({
     }),
     num_images: Property.Number({
       displayName: 'Number of Images',
-      description: 'Number of images to generate (1-10).',
+      description: 'From 1 to 10.',
       required: false,
       defaultValue: 1,
     }),
     model: Property.Dropdown({
       auth: edenAiAuth,
-      displayName: 'Specific Model',
-      description: 'Specific model to use for image generation. Leave empty for provider default.',
+      displayName: 'Model',
+      description: 'Optional. Must be a model from the chosen provider.',
       required: false,
       refreshers: [],
       options: createStaticDropdown(IMAGE_GENERATION_MODELS),
@@ -117,27 +123,29 @@ export const imageGenerationAction = createAction({
     fallback_providers: Property.MultiSelectDropdown({
       auth: edenAiAuth,
       displayName: 'Fallback Providers',
-      description: 'Alternative providers to try if the main provider fails (up to 5).',
+      description: 'Tried in order if the main provider fails. Up to 5.',
+      advanced: true,
       required: false,
       refreshers: [],
       options: createStaticDropdown(IMAGE_GENERATION_PROVIDERS),
     }),
     show_original_response: Property.Checkbox({
       displayName: 'Include Original Response',
-      description: 'Include the raw provider response in the output for debugging.',
+      description: "Adds the provider's unprocessed response to the output.",
+      advanced: true,
       required: false,
       defaultValue: false,
     }),
   },
   async run({ auth, propsValue }) {
     await propsValidation.validateZod(propsValue, {
-      provider: z.string().min(1, 'Provider is required'),
-      text: z.string().min(1, 'Prompt text is required'),
-      resolution: z.string().min(1, 'Resolution is required'),
-      num_images: z.number().int().min(1).max(10).nullish(),
-      model: z.string().nullish(),
-      fallback_providers: z.array(z.string()).max(5).nullish(),
-      show_original_response: z.boolean().nullish(),
+      provider: z.string().check(z.minLength(1, 'Provider is required')),
+      text: z.string().check(z.minLength(1, 'Prompt text is required')),
+      resolution: z.string().check(z.minLength(1, 'Resolution is required')),
+      num_images: z.nullish(z.number().check(z.int(), z.minimum(1), z.maximum(10))),
+      model: z.nullish(z.string()),
+      fallback_providers: z.nullish(z.array(z.string()).check(z.maxLength(5))),
+      show_original_response: z.nullish(z.boolean()),
     });
 
     const { 

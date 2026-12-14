@@ -3,18 +3,14 @@ import {
   Property,
   TriggerStrategy,
 } from '@activepieces/pieces-framework';
-import { MarkdownVariant } from '@activepieces/shared';
+import { MarkdownVariant } from '@activepieces/pieces-framework';
 import { kapsoAuth } from '../common';
 import { parseWebhookPayload } from '../common/webhook';
 
-const webhookSetupMarkdown = `**Setup Instructions:**
+const webhookSetupMarkdown = `1. Copy the webhook URL below.
+2. In the [Kapso dashboard](https://app.kapso.ai), open your WhatsApp number's settings.
+3. Paste it as the **Webhook destination URL**.
 
-1. Copy the **Webhook URL** below.
-2. Go to your [Kapso dashboard](https://app.kapso.ai) and open your WhatsApp number settings.
-3. Paste the URL as your **Webhook destination URL**.
-4. Incoming WhatsApp events will now trigger this flow.
-
-**Webhook URL:**
 \`\`\`text
 {{webhookUrl}}
 \`\`\`
@@ -23,6 +19,7 @@ const webhookSetupMarkdown = `**Setup Instructions:**
 export const newMessage = createTrigger({
   auth: kapsoAuth,
   name: 'new_message_received',
+  classification: 'READ',
   displayName: 'New Message Received',
   description:
     'Triggers when a new WhatsApp message is received.',
@@ -37,10 +34,8 @@ export const newMessage = createTrigger({
   },
   type: TriggerStrategy.WEBHOOK,
   async onEnable() {
-    // Webhook is configured manually in the Kapso dashboard
   },
   async onDisable() {
-    // Webhook is removed manually in the Kapso dashboard
   },
   async run(context) {
     const body = context.payload.body;

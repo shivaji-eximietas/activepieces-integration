@@ -1,6 +1,6 @@
 import { createPiece, PieceAuth } from '@activepieces/pieces-framework';
 import { getTranscriptAction } from './lib/actions/get-transcript';
-import { PieceCategory } from '@activepieces/shared';
+import { PieceCategory } from '@activepieces/pieces-framework';
 import { httpClient, HttpMethod } from '@activepieces/pieces-common';
 import { gistlyConfig } from './lib/config';
 
@@ -40,7 +40,8 @@ export const gistly = createPiece({
   logoUrl: 'https://cdn.activepieces.com/pieces/gistly.svg',
   authors: ['rafalzawadzki'],
   categories: [PieceCategory.ARTIFICIAL_INTELLIGENCE, PieceCategory.DEVELOPER_TOOLS, PieceCategory.CONTENT_AND_FILES],
-  description: 'YouTube Transcripts',
+  description: 'The Gistly API now lives at Supadata. Use the Supadata piece instead.',
+  deprecated: true,
   actions: [getTranscriptAction],
   triggers: [],
 }); 

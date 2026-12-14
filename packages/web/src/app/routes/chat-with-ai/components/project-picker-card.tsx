@@ -1,200 +1,244 @@
 import { ProjectType } from '@activepieces/shared';
 import { t } from 'i18next';
-import { Check, Ellipsis } from 'lucide-react';
-import { motion } from 'motion/react';
-import { useMemo, useState } from 'react';
+import { Folder } from 'lucide-react';
+import { KeyboardEvent, useMemo, useState } from 'react';
 
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-} from '@/components/ui/command';
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover';
-import {
-  ApProjectDisplay,
-  getProjectName,
-  projectCollectionUtils,
-} from '@/features/projects';
+import { TextWithTooltip } from '@/components/custom/text-with-tooltip';
+import { chatDom } from '@/features/chat/lib/chat-dom';
+import { getProjectName, projectCollectionUtils } from '@/features/projects';
 import { userHooks } from '@/hooks/user-hooks';
-import { cn } from '@/lib/utils';
 
 import { ProjectPickerData } from '../lib/message-parsers';
+
+import { AnsweredCard } from './chat-ui/answered-card';
+import { AskCard } from './chat-ui/ask-card';
+import { CardFooter } from './chat-ui/card-footer';
+import { ChoiceCustomRow, ChoiceRow } from './chat-ui/choice-row';
+import {
+  matchesQuery,
+  PICKER_SEARCH_MIN,
+  PickerNoMatch,
+  PickerSearch,
+} from './chat-ui/picker-parts';
+import { StatusCardHeader, StatusCardTile } from './chat-ui/status-card';
+import { useRovingFocus } from './chat-ui/use-roving-focus';
 
 export function ProjectPickerCard({
   picker,
   onResolve,
+  onDismiss,
   isInteractive = true,
   selectedProjectId,
+  selectedProjectName,
 }: ProjectPickerCardProps) {
   const { data: allProjects } = projectCollectionUtils.useAll();
   const { data: currentUser } = userHooks.useCurrentUser();
-  const projects = useMemo(() => {
-    const all = allProjects ?? [];
-    if (!currentUser) return all;
-    return all.filter(
-      (p) => p.type !== ProjectType.PERSONAL || p.ownerId === currentUser.id,
-    );
-  }, [allProjects, currentUser]);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-
   const suggestedProjects = picker.suggestedProjects ?? [];
+  const title = picker.question?.trim() || t('Which project?');
 
-  function handleSelect(projectId: string, name: string) {
-    setSelected(projectId);
-    onResolve({ projectId, projectName: name });
+  const projects = useMemo(() => {
+    const visible = (allProjects ?? []).filter(
+      (p) =>
+        !currentUser ||
+        p.type !== ProjectType.PERSONAL ||
+        p.ownerId === currentUser.id,
+    );
+    const hints = picker.suggestedProjects ?? [];
+    const rank = (id: string) => {
+      const index = hints.findIndex((s) => s.id === id);
+      return index === -1 ? hints.length : index;
+    };
+    return visible
+      .map((project) => ({ project, name: getProjectName(project) }))
+      .sort((a, b) => rank(a.project.id) - rank(b.project.id));
+  }, [allProjects, currentUser, picker.suggestedProjects]);
+
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [typed, setTyped] = useState('');
+  const [search, setSearch] = useState('');
+  const [answer, setAnswer] = useState<string | null>(null);
+
+  const chosen =
+    projects.find(({ project }) => project.id === pickedId) ??
+    (pickedId === null ? projects[0] : undefined);
+  const matching = projects.filter(({ name }) =>
+    matchesQuery({ query: search, texts: [name] }),
+  );
+  const rows =
+    chosen && !customOpen && !matching.includes(chosen)
+      ? [chosen, ...matching]
+      : matching;
+  const customIndex = rows.length;
+  const roving = useRovingFocus({
+    count: rows.length + 1,
+    current: customOpen
+      ? customIndex
+      : rows.findIndex(({ project }) => project.id === chosen?.project.id),
+    onMove: (index) => (index === customIndex ? openCustom() : pick(index)),
+  });
+
+  function pick(index: number) {
+    setCustomOpen(false);
+    setPickedId(rows[index].project.id);
   }
 
-  if (selected || !isInteractive) {
-    const projectId = selected ?? selectedProjectId;
-    const resolvedProject = projectId
-      ? projects.find((p) => p.id === projectId)
-      : null;
-    const displayName = resolvedProject
-      ? getProjectName(resolvedProject)
-      : projectId
-      ? suggestedProjects.find((p) => p.id === projectId)?.name ?? ''
-      : suggestedProjects[0]?.name ?? '';
+  function openCustom() {
+    setCustomOpen(true);
+  }
+
+  const canSubmit = customOpen ? typed.trim() !== '' : chosen !== undefined;
+
+  function submit() {
+    if (customOpen) {
+      const name = typed.trim();
+      if (!name) return;
+      setAnswer(name);
+      onResolve({ projectName: name });
+      return;
+    }
+    resolveWith(chosen);
+  }
+
+  function resolveWith(entry: (typeof projects)[number] | undefined) {
+    if (!entry) return;
+    setAnswer(entry.name);
+    onResolve({ projectId: entry.project.id, projectName: entry.name });
+  }
+
+  function onRowKeyDown(index: number, e: KeyboardEvent<HTMLElement>) {
+    if (roving.onArrowKey(index, e)) return;
+    if (e.key === ' ') {
+      e.preventDefault();
+      if (index === customIndex) openCustom();
+      else pick(index);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (index !== customIndex) resolveWith(rows[index]);
+      else if (!customOpen) openCustom();
+      else submit();
+    }
+  }
+
+  if (answer !== null || !isInteractive) {
+    const fromHistory = selectedProjectId
+      ? projects.find(({ project }) => project.id === selectedProjectId)
+          ?.name ??
+        suggestedProjects.find((p) => p.id === selectedProjectId)?.name
+      : undefined;
     return (
-      <motion.div
-        className="rounded-xl border bg-background overflow-hidden my-2"
-        initial={{ opacity: 0, scale: 0.98 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ duration: 0.2 }}
-      >
-        <div className="p-4 flex items-center gap-3">
-          <div className="relative">
-            {resolvedProject ? (
-              <ApProjectDisplay
-                title={getProjectName(resolvedProject)}
-                icon={resolvedProject.icon}
-                projectType={resolvedProject.type}
-                iconClassName="size-5"
-                titleClassName="text-sm font-semibold"
-              />
-            ) : (
-              displayName && (
-                <span className="text-sm font-semibold">{displayName}</span>
-              )
-            )}
-          </div>
-          <div className="ml-auto">
-            <div className="bg-green-100 dark:bg-green-500/20 rounded-full p-1">
-              <Check className="h-3 w-3 text-green-600 dark:text-green-400" />
-            </div>
-          </div>
-        </div>
-      </motion.div>
+      <AnsweredCard
+        pairs={[
+          {
+            question: title,
+            answer:
+              answer ??
+              fromHistory ??
+              selectedProjectName ??
+              t('Project selected'),
+          },
+        ]}
+      />
     );
   }
 
   return (
-    <motion.div
-      className="flex flex-wrap gap-2 my-2"
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.25 }}
-    >
-      {suggestedProjects
-        .filter((s) => projects.some((p) => p.id === s.id))
-        .map((suggested, i) => {
-          const resolvedProject = projects.find((p) => p.id === suggested.id);
-          return (
-            <motion.button
-              key={suggested.id}
-              type="button"
-              onClick={() =>
-                handleSelect(
-                  suggested.id,
-                  resolvedProject
-                    ? getProjectName(resolvedProject)
-                    : suggested.name,
-                )
-              }
-              className="inline-flex items-center gap-2 rounded-full border bg-background px-3 py-1.5 text-sm hover:bg-muted transition-colors cursor-pointer"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.2, delay: i * 0.04 }}
-            >
-              {resolvedProject ? (
-                <ApProjectDisplay
-                  title={getProjectName(resolvedProject)}
-                  icon={resolvedProject.icon}
-                  projectType={resolvedProject.type}
-                  iconClassName="size-4"
-                  titleClassName="text-sm"
-                />
-              ) : (
-                <span>{suggested.name}</span>
-              )}
-            </motion.button>
-          );
-        })}
-
-      <Popover open={dropdownOpen} onOpenChange={setDropdownOpen}>
-        <PopoverTrigger asChild>
-          <motion.button
-            type="button"
-            className="inline-flex items-center gap-1.5 rounded-full border border-dashed bg-background px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer"
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{
-              duration: 0.2,
-              delay: suggestedProjects.length * 0.04,
-            }}
-          >
-            <Ellipsis className="size-3.5" />
-            {t('Another project')}
-          </motion.button>
-        </PopoverTrigger>
-        <PopoverContent className="p-0 w-72" align="start">
-          <Command>
-            <CommandInput placeholder={t('Search projects...')} />
-            <CommandEmpty>{t('No project found.')}</CommandEmpty>
-            <CommandGroup className="max-h-64 overflow-auto">
-              {projects.map((project) => (
-                <CommandItem
-                  key={project.id}
-                  value={getProjectName(project)}
-                  onSelect={() => {
-                    handleSelect(project.id, getProjectName(project));
-                    setDropdownOpen(false);
-                  }}
-                  className="cursor-pointer gap-2"
-                >
-                  <ApProjectDisplay
-                    title={getProjectName(project)}
-                    icon={project.icon}
-                    projectType={project.type}
-                    iconClassName="size-4"
-                  />
-                  <Check
-                    className={cn(
-                      'ml-auto size-4',
-                      selectedProjectId === project.id
-                        ? 'opacity-100'
-                        : 'opacity-0',
-                    )}
-                  />
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </Command>
-        </PopoverContent>
-      </Popover>
-    </motion.div>
+    <AskCard>
+      <StatusCardHeader
+        tile={<StatusCardTile kind="bits" icon={Folder} />}
+        title={
+          <TextWithTooltip tooltipMessage={title}>
+            <div className="line-clamp-2 whitespace-normal">{title}</div>
+          </TextWithTooltip>
+        }
+        meta={
+          allProjects
+            ? t('{count, plural, =1 {1 project} other {# projects}}', {
+                count: projects.length,
+              })
+            : undefined
+        }
+      />
+      {projects.length >= PICKER_SEARCH_MIN && (
+        <PickerSearch
+          value={search}
+          placeholder={t('Search projects')}
+          onChange={setSearch}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              roving.focus();
+            } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              if (search.trim()) resolveWith(matching[0]);
+              else submit();
+            }
+          }}
+        />
+      )}
+      <div role="radiogroup" aria-label={title} className="flex flex-col gap-2">
+        {rows.length > 0 && (
+          <div className="-mx-1 flex max-h-79 flex-col gap-1 overflow-y-auto px-1">
+            {rows.map(({ project, name }, index) => (
+              <ChoiceRow
+                key={project.id}
+                ref={roving.register(index)}
+                kind="radio"
+                selected={!customOpen && project.id === chosen?.project.id}
+                label={name}
+                tabIndex={roving.tabIndexFor(index)}
+                onSelect={() => pick(index)}
+                onKeyDown={(e) => onRowKeyDown(index, e)}
+              />
+            ))}
+          </div>
+        )}
+        {matching.length === 0 && search.trim() !== '' && (
+          <PickerNoMatch text={t('No matches')} onClear={() => setSearch('')} />
+        )}
+        <ChoiceCustomRow
+          open={customOpen}
+          value={typed}
+          leadingSlot={false}
+          tabIndex={roving.tabIndexFor(customIndex)}
+          itemRef={roving.register(customIndex)}
+          onOpen={openCustom}
+          onChange={setTyped}
+          onKeyDown={(e) => onRowKeyDown(customIndex, e)}
+          onFieldKeyDown={(e) => {
+            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+              e.preventDefault();
+              roving.step(customIndex, e.key === 'ArrowDown' ? 1 : -1);
+            } else if (e.key === 'Escape') {
+              chatDom.claimEscape(e.nativeEvent);
+              setCustomOpen(false);
+              roving.focus(0);
+            } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+        />
+      </div>
+      <CardFooter
+        leading={
+          onDismiss ? { label: t('Skip'), onClick: onDismiss } : undefined
+        }
+        primary={{
+          label: t('Use this project'),
+          disabled: !canSubmit,
+          onClick: submit,
+        }}
+      />
+    </AskCard>
   );
 }
 
 type ProjectPickerCardProps = {
   picker: ProjectPickerData;
   onResolve: (payload: Record<string, unknown>) => void;
+  onDismiss?: () => void;
   isInteractive?: boolean;
   selectedProjectId?: string | null;
+  selectedProjectName?: string | null;
 };

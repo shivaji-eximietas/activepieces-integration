@@ -1,4 +1,5 @@
-import { AppConnectionScope, assertNotNullOrUndefined } from '@activepieces/shared'
+import { assertNotNullOrUndefined } from '@activepieces/core-utils'
+import { AppConnectionScope } from '@activepieces/shared'
 import { FastifyBaseLogger } from 'fastify'
 import { ArrayContains } from 'typeorm'
 import { appConnectionsRepo } from '../../app-connection/app-connection-service/app-connection-service'
@@ -11,6 +12,8 @@ import { flowRepo } from '../../flows/flow/flow.repo'
 import { SystemJobData, SystemJobName } from '../../helper/system-jobs/common'
 import { systemJobsSchedule } from '../../helper/system-jobs/system-job'
 import { ProjectEntity } from '../../project/project-entity'
+import { userInvitationsService } from '../../user-invitations/user-invitation.service'
+import { deleteProjectLinkedEntities } from '../platform/platform-teardown-jobs'
 
 const projectRepo = repoFactory(ProjectEntity)
 
@@ -30,7 +33,7 @@ export const platformProjectBackgroundJobs = (log: FastifyBaseLogger) => ({
             }
             const flowExists = await flowRepo().existsBy({ id: flow.id })
             if (!flowExists) {
-                log.info({ flowId: flow.id }, '[hardDeleteProjectHandler] Flow already deleted, skipping preDelete')
+                log.info({ flow: { id: flow.id } }, '[hardDeleteProjectHandler] Flow already deleted, skipping preDelete')
                 continue
             }
             await flowSideEffects(log).preDelete({ flowToDelete: flow })
@@ -47,11 +50,21 @@ export const platformProjectBackgroundJobs = (log: FastifyBaseLogger) => ({
             await flowRepo().delete({ id: flowId })
         }
 
+        await deleteProjectLinkedEntities({ projectId })
+
         await transaction(async (entityManager) => {
-            await appConnectionsRepo(entityManager).delete({
-                scope: AppConnectionScope.PROJECT,
-                projectIds: ArrayContains([projectId]),
-            })
+            await appConnectionsRepo(entityManager).createQueryBuilder()
+                .delete()
+                .where({ scope: AppConnectionScope.PROJECT, projectIds: ArrayContains([projectId]) })
+                .andWhere('cardinality("projectIds") = 1')
+                .execute()
+            await appConnectionsRepo(entityManager).createQueryBuilder()
+                .update()
+                .set({ projectIds: () => 'array_remove("projectIds", :projectId)' })
+                .where({ scope: AppConnectionScope.PROJECT, projectIds: ArrayContains([projectId]) })
+                .setParameter('projectId', projectId)
+                .execute()
+            await userInvitationsService(log).detachProjectFromPlatformInvites({ projectId, entityManager })
             await projectRepo(entityManager).delete({
                 id: projectId,
                 platformId,

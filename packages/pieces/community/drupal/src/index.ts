@@ -1,7 +1,7 @@
 import {
   createPiece,
 } from '@activepieces/pieces-framework';
-import { PieceCategory } from '@activepieces/shared';
+import { PieceCategory } from '@activepieces/pieces-framework';
 import { drupalCallServiceAction } from './lib/actions/services';
 import { drupalCreateEntityAction } from './lib/actions/create_entity';
 import { drupalListEntitiesAction } from './lib/actions/list_entities';
@@ -16,7 +16,7 @@ import { drupalAuth } from './lib/auth';
 export const drupal = createPiece({
   displayName: 'Drupal',
   auth: drupalAuth,
-  minimumSupportedRelease: '0.36.1',
+  minimumSupportedRelease: '0.88.2',
   logoUrl: 'https://cdn.activepieces.com/pieces/drupal.png',
   categories: [
     PieceCategory.BUSINESS_INTELLIGENCE,

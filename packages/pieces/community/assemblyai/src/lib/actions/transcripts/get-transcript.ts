@@ -5,10 +5,11 @@ import { transcriptIdProp } from './shared-props';
 
 export const getTranscript = createAction({
   name: 'getTranscript',
+  classification: 'READ',
   auth: assemblyaiAuth,
   requireAuth: true,
   displayName: 'Get Transcript',
-  description: 'Retrieves a transcript by its ID.',
+  description: 'Get a transcript and its status by ID.',
   audience: 'both',
   aiMetadata: {
     description:

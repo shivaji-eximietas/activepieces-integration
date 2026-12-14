@@ -1,6 +1,6 @@
 import { createAction, Property } from '@activepieces/pieces-framework';
-import { isNil } from '@activepieces/shared';
-import { google } from 'googleapis';
+import { isNil } from '@activepieces/pieces-framework';
+import { sheets as googleSheets } from '@googleapis/sheets';
 import {
 	areSheetIdsValid,
 	createGoogleClient,
@@ -15,12 +15,43 @@ import {
 } from '../common/common';
 import { columnNameProp, commonProps, isFirstRowHeaderProp, rowValuesProp } from '../common/props';
 import { getWorkSheetName, mapRowsToColumnLabels } from '../triggers/helpers';
+import { findOrCreateRowActionOutputSchema } from '../output-schemas';
 
 export const findOrCreateRowAction = createAction({
 	auth: googleSheetsAuth,
 	name: 'find-or-create-row',
+	classification: 'WRITE',
 	displayName: 'Find or Create Row',
 	description: 'Look up a row by column value; if no match is found, create a new row with the provided values.',
+	audience: 'human',
+	aiMetadata: {
+		description:
+			'Looks up the first row in a worksheet whose value in a chosen column matches a search value and returns it, or appends a new row from the supplied values when nothing matches, flagging which happened. Use instead of Add Row when the entry may already exist and duplicates must be avoided, and Find Rows when creation is not wanted. Matching is a case-insensitive substring test unless Exact Match is on; idempotent in practice — a second call finds the row the first one created, provided that row carries the search value in the searched column.',
+		idempotent: true,
+	},
+	propertyGroups: [
+		{
+			key: 'spreadsheet',
+			display: 'section',
+			label: 'Spreadsheet',
+			icon: 'file',
+			props: ['spreadsheetId', 'sheetId'],
+		},
+		{
+			key: 'search',
+			display: 'section',
+			label: 'Search',
+			icon: 'filter',
+			props: ['columnName', 'searchValue', 'matchCase', 'headerRow'],
+		},
+		{
+			key: 'new_row',
+			display: 'section',
+			label: 'New Row',
+			icon: 'text',
+			props: ['first_row_headers', 'values'],
+		},
+	],
 	props: {
 		...commonProps,
 		columnName: columnNameProp(),
@@ -43,18 +74,21 @@ export const findOrCreateRowAction = createAction({
 		}),
 		useHeaderNames: Property.Checkbox({
 			displayName: 'Use Column Names',
-			description: 'Return found rows with header names as keys instead of A, B, C.',
+			description: 'Key each row by column name instead of A, B, C.',
 			required: false,
 			defaultValue: false,
+			advanced: true,
 		}),
 		first_row_headers: isFirstRowHeaderProp(),
 		as_string: Property.Checkbox({
 			displayName: 'As String',
-			description: 'Inserted values that are dates and formulas will be entered as strings and have no effect.',
+			description: 'Store dates and formulas as plain text instead of evaluating them.',
 			required: false,
+			advanced: true,
 		}),
 		values: rowValuesProp(),
 	},
+	outputSchema: findOrCreateRowActionOutputSchema,
 	async run({ auth, propsValue }) {
 		const {
 			spreadsheetId: inputSpreadsheetId,
@@ -117,7 +151,7 @@ export const findOrCreateRowAction = createAction({
 
 		const sheetName = await getWorkSheetName(auth, spreadsheetId, sheetId);
 		const authClient = await createGoogleClient(auth);
-		const sheets = google.sheets({ version: 'v4', auth: authClient });
+		const sheets = googleSheets({ version: 'v4', auth: authClient });
 
 		const formattedValues = first_row_headers
 			? objectToArray(values).map((val) => (isNil(val) ? '' : val))
@@ -127,7 +161,7 @@ export const findOrCreateRowAction = createAction({
 
 		const appendResponse = await sheets.spreadsheets.values.append({
 			spreadsheetId,
-			range: `${sheetName}!A:A`,
+			range: googleSheetsCommon.sheetRange({ sheetName, range: `A:A` }),
 			valueInputOption: as_string ? ValueInputOption.RAW : ValueInputOption.USER_ENTERED,
 			requestBody: {
 				majorDimension: Dimension.ROWS,

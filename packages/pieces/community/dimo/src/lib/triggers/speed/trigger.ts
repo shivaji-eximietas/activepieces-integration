@@ -1,7 +1,7 @@
 import { createTrigger, TriggerStrategy, Property } from '@activepieces/pieces-framework';
 import { HttpError } from '@activepieces/pieces-common';
 import { dimoAuth } from '../../auth';
-import { WebhookHandshakeStrategy } from '@activepieces/shared';
+import { WebhookHandshakeStrategy } from '@activepieces/pieces-framework';
 import { DimoClient, getNumberExpression } from '../../common/helpers';
 import { CreateWebhookParams, WebhookInfo, WebhookPayload } from '../../common/types';
 import { TriggerField } from '../../common/constants';
@@ -12,6 +12,7 @@ const TRIGGER_KEY = 'dimo-speed-trigger';
 export const speedTrigger = createTrigger({
 	auth: dimoAuth,
 	name: 'speed-trigger',
+	classification: 'READ',
 	displayName: 'Speed Trigger',
 	description: 'Triggers when vehicle speed meets specified conditions.',
 	aiMetadata: {

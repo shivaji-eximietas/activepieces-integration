@@ -3,7 +3,7 @@ import {
   createPiece,
   OAuth2PropertyValue,
 } from '@activepieces/pieces-framework';
-import { PieceCategory } from '@activepieces/shared';
+import { PieceCategory } from '@activepieces/pieces-framework';
 
 import { addWorksheetAction } from './lib/actions/add-worksheet';
 import { appendRowAction } from './lib/actions/append-row';
@@ -28,6 +28,7 @@ import { clearColumnAction } from './lib/actions/clear-column-by-index';
 import { clearRowAction } from './lib/actions/clear-row-by-id';
 import { deleteRowAction } from './lib/actions/delete-row';
 import { createWorksheetAction } from './lib/actions/create-worksheet';
+import { copyWorksheetAction } from './lib/actions/copy-worksheet';
 import { findRowAction } from './lib/actions/find-row';
 import { getRangeAction } from './lib/actions/get-cells-in-range';
 import { getRowAction } from './lib/actions/get-row-by-id';
@@ -52,7 +53,7 @@ export const microsoftExcel = createPiece({
 	description: 'Spreadsheet software by Microsoft',
 
 	auth: excelAuth,
-	minimumSupportedRelease: '0.30.0',
+	minimumSupportedRelease: '0.88.2',
 	logoUrl: 'https://cdn.activepieces.com/pieces/microsoft-excel-365.png',
 	categories: [PieceCategory.PRODUCTIVITY],
 	authors: [
@@ -88,6 +89,7 @@ export const microsoftExcel = createPiece({
 		clearRowAction,
 		deleteRowAction,
 		createWorksheetAction,
+		copyWorksheetAction,
 		findRowAction,
 		findWorkbookAction,
 		findWorksheetAction,
@@ -104,6 +106,12 @@ export const microsoftExcel = createPiece({
 			authMapping: async (auth) => ({
 				Authorization: `Bearer ${(auth as OAuth2PropertyValue).access_token}`,
 			}),
+			props: {
+				url: {
+					description: 'Full URL, or a path relative to /v1.0/me/drive on Microsoft Graph.',
+					placeholder: '/items/{item-id}/workbook/worksheets',
+				},
+			},
 		}),
 	],
 	triggers: [readNewRows, newRowInTableTrigger, newWorksheetTrigger, updatedRowTrigger],

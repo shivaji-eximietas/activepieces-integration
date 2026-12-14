@@ -1,25 +1,30 @@
-import { ActivepiecesError, apId, assertNotNullOrUndefined, CreateFieldRequest, ErrorCode, Field, FieldState, FieldType, isNil, UpdateFieldRequest } from '@activepieces/shared'
+import { ActivepiecesError, apId, assertNotNullOrUndefined, ErrorCode, isNil } from '@activepieces/core-utils'
+import { CreateFieldRequest, Field, FieldState, FieldType, UpdateFieldRequest } from '@activepieces/shared'
 import { In } from 'typeorm'
 import { repoFactory } from '../../core/db/repo-factory'
 import { system } from '../../helper/system/system'
 import { AppSystemProp } from '../../helper/system/system-props'
+import { tableSideEffects } from '../table/table-side-effects'
 import { FieldEntity } from './field.entity'
 
 const fieldRepo = repoFactory<Field>(FieldEntity)
 
 export const fieldService = {
-    async create({ request, projectId }: CreateParams): Promise<Field> {
+    async create({ request, projectId, editorSessionId }: CreateParams): Promise<Field> {
         await this.validateCount({ projectId, tableId: request.tableId })
+        const maxPosition = await fieldRepo().maximum('position', { projectId, tableId: request.tableId })
         const field = await fieldRepo().save({
             ...request,
+            position: request.position ?? (maxPosition ?? -1) + 1,
             projectId,
             id: apId(),
             externalId: request.externalId ?? apId(),
         })
+        await tableSideEffects.onTableChanged({ projectId, tableId: field.tableId, editorSessionId })
         return field
     },
 
-    async createFromState({ projectId, field, tableId }: CreateFromStateParams): Promise<Field> {
+    async createFromState({ projectId, field, tableId, position }: CreateFromStateParams): Promise<Field> {
         switch (field.type) {
             case FieldType.STATIC_DROPDOWN: {
                 assertNotNullOrUndefined(field.data, 'Data is required for static dropdown field')
@@ -31,10 +36,12 @@ export const fieldService = {
                         tableId,
                         data: field.data,
                         externalId: field.externalId,
+                        position,
                     },
                 })
             }
             case FieldType.DATE:
+            case FieldType.DATETIME:
             case FieldType.NUMBER:
             case FieldType.TEXT: {
                 return this.create({
@@ -44,6 +51,7 @@ export const fieldService = {
                         type: field.type,
                         tableId,
                         externalId: field.externalId,
+                        position,
                     },
                 })
             }
@@ -62,6 +70,7 @@ export const fieldService = {
         return fieldRepo().find({
             where: { projectId, tableId },
             order: {
+                position: 'ASC',
                 created: 'ASC',
             },
         })
@@ -71,6 +80,7 @@ export const fieldService = {
         const fields = await fieldRepo().find({
             where: { projectId, tableId: In(tableIds) },
             order: {
+                position: 'ASC',
                 created: 'ASC',
             },
         })
@@ -102,21 +112,46 @@ export const fieldService = {
         return field
     },
 
-    async delete({ id, projectId }: DeleteParams): Promise<void> {
+    async delete({ id, projectId, editorSessionId }: DeleteParams): Promise<void> {
+        const field = await fieldRepo().findOneBy({ id, projectId })
         await fieldRepo().delete({
             id,
             projectId,
         })
+        if (!isNil(field)) {
+            await tableSideEffects.onTableChanged({ projectId, tableId: field.tableId, editorSessionId })
+        }
     },
 
-    async update({ id, projectId, request }: UpdateParams): Promise<Field> {
-        await fieldRepo().update({
-            id,
-            projectId,
-        }, {
-            name: request.name,
-        })
-        return this.getById({ id, projectId })
+    async update({ id, projectId, request, editorSessionId }: UpdateParams): Promise<Field> {
+        if (!isNil(request.name)) {
+            await fieldRepo().update({
+                id,
+                projectId,
+            }, {
+                name: request.name,
+            })
+        }
+        const field = await this.getById({ id, projectId })
+        await tableSideEffects.onTableChanged({ projectId, tableId: field.tableId, editorSessionId })
+        return field
+    },
+
+    async reorder({ projectId, tableId, fieldIds, editorSessionId }: ReorderParams): Promise<Field[]> {
+        await fieldRepo().query(
+            `
+            UPDATE "field" AS f
+            SET "position" = ordering.ord - 1
+            FROM unnest($1::text[]) WITH ORDINALITY AS ordering(id, ord)
+            WHERE f."id" = ordering.id
+              AND f."projectId" = $2
+              AND f."tableId" = $3
+              AND f."position" IS DISTINCT FROM ordering.ord - 1
+            `,
+            [fieldIds, projectId, tableId],
+        )
+        await tableSideEffects.onTableChanged({ projectId, tableId, editorSessionId })
+        return this.getAll({ projectId, tableId })
     },
 
     async count({ projectId, tableId }: CountParams): Promise<number> {
@@ -124,9 +159,9 @@ export const fieldService = {
             where: { projectId, tableId },
         })
     },
-    async validateCount(params: CountParams): Promise<void> {
-        const countRes = await this.count(params)
-        if (countRes + 1 > system.getNumberOrThrow(AppSystemProp.MAX_FIELDS_PER_TABLE)) {
+    async validateCount({ projectId, tableId, insertCount = 1 }: ValidateCountParams): Promise<void> {
+        const countRes = await this.count({ projectId, tableId })
+        if (countRes + insertCount > system.getNumberOrThrow(AppSystemProp.MAX_FIELDS_PER_TABLE)) {
             throw new ActivepiecesError({
                 code: ErrorCode.VALIDATION,
                 params: { message: `Max fields per table reached: ${system.getNumberOrThrow(AppSystemProp.MAX_FIELDS_PER_TABLE)}`,
@@ -139,12 +174,14 @@ export const fieldService = {
 type CreateParams = {
     projectId: string
     request: CreateFieldRequest
+    editorSessionId?: string | null
 }
 
 type CreateFromStateParams = {
     projectId: string
     field: FieldState
     tableId: string
+    position?: number
 }
 
 type GetAllParams = {
@@ -165,15 +202,30 @@ type GetByIdParams = {
 type DeleteParams = {
     id: string
     projectId: string
+    editorSessionId?: string | null
 }
 
 type UpdateParams = {
     id: string
     projectId: string
     request: UpdateFieldRequest
+    editorSessionId?: string | null
+}
+
+type ReorderParams = {
+    projectId: string
+    tableId: string
+    fieldIds: string[]
+    editorSessionId?: string | null
 }
 
 type CountParams = {
     projectId: string
     tableId: string
+}
+
+type ValidateCountParams = {
+    projectId: string
+    tableId: string
+    insertCount?: number
 }

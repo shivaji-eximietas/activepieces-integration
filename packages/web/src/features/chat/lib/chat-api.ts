@@ -1,55 +1,85 @@
+import { AdminChangeSummary, SeekPage } from '@activepieces/core-utils';
 import {
-  type ChatHistoryMessage,
-  type PersistedChatMessage,
-  ChatConversation,
+  AgentMessageSource,
+  AgentPageContext,
+  type AgentFeedbackReason,
+  type AgentHistoryMessage,
+  type PersistedAgentMessage,
+  AgentConversation,
   ConnectionOption,
-  CreateChatConversationRequest,
-  SeekPage,
-  UpdateChatConversationRequest,
+  CreateAgentConversationRequest,
+  GetAgentMemoryResponse,
+  ImportAgentMemoryRequest,
+  InstructAgentMemoryRequest,
+  MemoryImportNudgeClaimResponse,
+  MemoryImportNudgeResponse,
+  UpdateAgentConversationRequest,
+  UpdateAgentMemoryRequest,
 } from '@activepieces/shared';
 
 import { api } from '@/lib/api';
 
-async function createConversation(
-  request: CreateChatConversationRequest,
-): Promise<ChatConversation> {
-  return api.post<ChatConversation>('/v1/chat/conversations', request);
+async function createConversation({
+  request,
+  signal,
+}: {
+  request: CreateAgentConversationRequest;
+  signal?: AbortSignal;
+}): Promise<AgentConversation> {
+  return api.any<AgentConversation>('/v1/agents/conversations', {
+    method: 'POST',
+    data: request,
+    signal,
+  });
 }
 
 async function listConversations({
   cursor,
   limit = 20,
+  agentId,
 }: {
   cursor?: string;
   limit?: number;
-}): Promise<SeekPage<ChatConversation>> {
-  return api.get<SeekPage<ChatConversation>>('/v1/chat/conversations', {
+  agentId?: string;
+}): Promise<SeekPage<AgentConversation>> {
+  return api.get<SeekPage<AgentConversation>>('/v1/agents/conversations', {
     limit,
     cursor,
+    ...(agentId === undefined ? {} : { agentId }),
   });
 }
 
-async function getConversation(id: string): Promise<ChatConversation> {
-  return api.get<ChatConversation>(`/v1/chat/conversations/${id}`);
+async function getConversation(id: string): Promise<AgentConversation> {
+  return api.get<AgentConversation>(`/v1/agents/conversations/${id}`);
 }
 
 async function getMessages(
   conversationId: string,
-): Promise<{ data: PersistedChatMessage[] | ChatHistoryMessage[] }> {
-  return api.get<{ data: PersistedChatMessage[] | ChatHistoryMessage[] }>(
-    `/v1/chat/conversations/${conversationId}/messages`,
+): Promise<{ data: PersistedAgentMessage[] | AgentHistoryMessage[] }> {
+  return api.get<{ data: PersistedAgentMessage[] | AgentHistoryMessage[] }>(
+    `/v1/agents/conversations/${conversationId}/messages`,
   );
 }
 
 async function updateConversation(
   id: string,
-  request: UpdateChatConversationRequest,
-): Promise<ChatConversation> {
-  return api.post<ChatConversation>(`/v1/chat/conversations/${id}`, request);
+  request: UpdateAgentConversationRequest,
+): Promise<AgentConversation> {
+  return api.post<AgentConversation>(`/v1/agents/conversations/${id}`, request);
 }
 
 async function deleteConversation(id: string): Promise<void> {
-  return api.delete<void>(`/v1/chat/conversations/${id}`);
+  return api.delete<void>(`/v1/agents/conversations/${id}`);
+}
+
+function deleteConversationOnExit(id: string): void {
+  api
+    .any<void>(`/v1/agents/conversations/${id}`, {
+      method: 'DELETE',
+      adapter: 'fetch',
+      fetchOptions: { keepalive: true },
+    })
+    .catch(() => undefined);
 }
 
 async function sendMessage({
@@ -57,15 +87,19 @@ async function sendMessage({
   content,
   runId,
   files,
+  messageSource,
+  pageContext,
 }: {
   conversationId: string;
   content: string;
   runId?: string;
   files?: Array<{ name: string; mimeType: string; data: string }>;
+  messageSource?: AgentMessageSource;
+  pageContext?: AgentPageContext;
 }): Promise<{ conversationId: string; runId?: string }> {
   return api.post<{ conversationId: string; runId?: string }>(
-    `/v1/chat/conversations/${conversationId}/messages`,
-    { content, runId, files },
+    `/v1/agents/conversations/${conversationId}/messages`,
+    { content, runId, files, messageSource, pageContext },
   );
 }
 
@@ -78,14 +112,33 @@ async function approveToolCall({
   approved: boolean;
   payload?: Record<string, unknown>;
 }): Promise<void> {
-  return api.post<void>(`/v1/chat/tool-approvals/${gateId}`, {
+  return api.post<void>(`/v1/agents/tool-approvals/${gateId}`, {
     approved,
     payload,
   });
 }
 
 async function cancelConversation(conversationId: string): Promise<void> {
-  return api.post<void>(`/v1/chat/conversations/${conversationId}/cancel`);
+  return api.post<void>(`/v1/agents/conversations/${conversationId}/cancel`);
+}
+
+async function submitMessageFeedback({
+  conversationId,
+  messageIndex,
+  rating,
+  reasons,
+  comment,
+}: {
+  conversationId: string;
+  messageIndex: number;
+  rating: 'up' | 'down' | null;
+  reasons?: AgentFeedbackReason[];
+  comment?: string;
+}): Promise<void> {
+  return api.post<void>(
+    `/v1/agents/conversations/${conversationId}/messages/${messageIndex}/feedback`,
+    { rating, reasons, comment },
+  );
 }
 
 async function getPickerConnections({
@@ -94,19 +147,55 @@ async function getPickerConnections({
 }: {
   conversationId: string;
   pieceName: string;
-}): Promise<ConnectionOption[]> {
-  return api.get(`/v1/chat/conversations/${conversationId}/connections`, {
+}): Promise<{
+  connections: ConnectionOption[];
+  reconnectOnly: boolean;
+  projectId?: string;
+}> {
+  return api.get(`/v1/agents/conversations/${conversationId}/connections`, {
     pieceName,
   });
 }
 
-async function getPendingGate(conversationId: string): Promise<{
-  gateId: string;
-  toolName: string;
-  displayName: string;
-  toolInput: Record<string, unknown>;
-} | null> {
-  return api.get(`/v1/chat/conversations/${conversationId}/pending-gate`);
+async function getPendingGate(
+  conversationId: string,
+): Promise<PendingGate | null> {
+  return api.get(`/v1/agents/conversations/${conversationId}/pending-gate`);
+}
+
+async function getMemory(): Promise<GetAgentMemoryResponse> {
+  return api.get<GetAgentMemoryResponse>('/v1/agents/memory');
+}
+
+async function getMemoryImportNudge(): Promise<MemoryImportNudgeResponse> {
+  return api.get<MemoryImportNudgeResponse>('/v1/agents/memory/import-nudge');
+}
+
+async function claimMemoryImportNudge(): Promise<MemoryImportNudgeClaimResponse> {
+  return api.post<MemoryImportNudgeClaimResponse>(
+    '/v1/agents/memory/import-nudge/claim',
+  );
+}
+
+async function saveMemory(
+  request: UpdateAgentMemoryRequest,
+): Promise<GetAgentMemoryResponse> {
+  return api.post<GetAgentMemoryResponse>('/v1/agents/memory', request);
+}
+
+async function importMemory(
+  request: ImportAgentMemoryRequest,
+): Promise<GetAgentMemoryResponse> {
+  return api.post<GetAgentMemoryResponse>('/v1/agents/memory/import', request);
+}
+
+async function instructMemory(
+  request: InstructAgentMemoryRequest,
+): Promise<GetAgentMemoryResponse> {
+  return api.post<GetAgentMemoryResponse>(
+    '/v1/agents/memory/instruct',
+    request,
+  );
 }
 
 export const chatApi = {
@@ -116,9 +205,26 @@ export const chatApi = {
   getMessages,
   updateConversation,
   deleteConversation,
+  deleteConversationOnExit,
   sendMessage,
   approveToolCall,
   cancelConversation,
+  submitMessageFeedback,
   getPickerConnections,
   getPendingGate,
+  getMemory,
+  getMemoryImportNudge,
+  claimMemoryImportNudge,
+  saveMemory,
+  importMemory,
+  instructMemory,
+};
+
+export type PendingGate = {
+  gateId: string;
+  toolName: string;
+  displayName: string;
+  toolInput: Record<string, unknown>;
+  taskTitle?: string;
+  adminChange?: AdminChangeSummary;
 };

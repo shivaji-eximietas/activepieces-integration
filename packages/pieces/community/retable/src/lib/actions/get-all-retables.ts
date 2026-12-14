@@ -7,8 +7,9 @@ import { retableCommon } from '../common';
 export const retableGetAllRetablesAction = createAction({
   auth: retableAuth,
   name: 'retable_get_retables',
-  displayName: 'Get Retables',
-  description: 'Gets all retables in given project',
+  classification: 'SEARCH',
+  displayName: 'Get Tables',
+  description: 'Lists the tables in a project.',
   audience: 'both',
   aiMetadata: { description: 'Lists all retables (tables) within a given Retable project. Use to discover retable IDs needed before reading or writing records. Requires the project ID; read-only and idempotent.', idempotent: true },
   props: {

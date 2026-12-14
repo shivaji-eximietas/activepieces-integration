@@ -9,7 +9,7 @@ import {
 	ObjectResponse,
 	SelectOptionResponse,
 } from './types';
-import { isNil } from '@activepieces/shared';
+import { isNil } from '@activepieces/pieces-framework';
 import { attioAuth } from '../auth';
 
 interface DropdownParams {
@@ -302,7 +302,7 @@ export const listParentObjectIdDropdown = (params: DropdownParams) =>
 				return {
 					disabled: true,
 					options: [],
-					placeholder: 'Please select list first.',
+					placeholder: 'Please select a list first.',
 				};
 			}
 
@@ -347,7 +347,7 @@ async function createPropertyDefinition(
 				required,
 				description:
 					type === 'personal-name'
-						? 'Provide comma-separated format name i.e. Last name(s), First name(s).'
+						? 'Format: Last name, First name.'
 						: '',
 			});
 		case 'number':
@@ -357,6 +357,19 @@ async function createPropertyDefinition(
 				required,
 			});
 		case 'checkbox':
+			if (isSearch || allOptional) {
+				return Property.StaticDropdown<boolean>({
+					displayName: title,
+					required: false,
+					options: {
+						disabled: false,
+						options: [
+							{ label: 'Checked', value: true },
+							{ label: 'Unchecked', value: false },
+						],
+					},
+				});
+			}
 			return Property.Checkbox({
 				displayName: title,
 				required,

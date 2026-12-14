@@ -1,33 +1,23 @@
 import { createHash } from 'crypto'
+import { isNil } from '@activepieces/core-utils'
 import { cryptoUtils } from '@activepieces/server-utils'
-import {
-    AuthenticationResponse,
-    isNil,
-    PiecesFilterType,
-    PlatformRole,
-    PrincipalType,
-    Project,
-    ProjectType,
-    User,
-    UserIdentity,
-    UserIdentityProvider,
-} from '@activepieces/shared'
+import { PiecesFilterType, PlatformRole, PrincipalType, Project, ProjectType, User, UserIdentity, UserIdentityProvider } from '@activepieces/shared'
 import { FastifyBaseLogger } from 'fastify'
+import { AuthenticationResult } from '../../authentication/authentication-utils'
 import { accessTokenManager } from '../../authentication/lib/access-token-manager'
 import { userIdentityService } from '../../authentication/user-identity/user-identity-service'
-import { pieceTagService } from '../../pieces/tags/pieces/piece-tag.service'
 import { platformService } from '../../platform/platform.service'
 import { projectService } from '../../project/project-service'
 import { userService } from '../../user/user-service'
+import { pieceSetRepo, pieceSetService } from '../pieces/piece-set/piece-set.service'
 import { concurrencyPoolService } from '../platform/concurrency-pool/concurrency-pool.service'
 import { projectMemberService } from '../projects/project-members/project-member.service'
-import { projectLimitsService } from '../projects/project-plan/project-plan.service'
 import { externalTokenExtractor } from './lib/external-token-extractor'
 
 export const managedAuthnService = (log: FastifyBaseLogger) => ({
     async externalToken({
         externalAccessToken,
-    }: AuthenticateParams): Promise<AuthenticationResponse> {
+    }: AuthenticateParams): Promise<AuthenticationResult> {
         const externalPrincipal = await externalTokenExtractor(log).extract(
             externalAccessToken,
         )
@@ -54,15 +44,16 @@ export const managedAuthnService = (log: FastifyBaseLogger) => ({
             await concurrencyPoolService(log).assignProject({ projectId: project.id, poolId })
         }
 
-        await updateProjectLimits({
+        await applyProjectPieceAccess({
             platformId: project.platformId,
             projectId: project.id,
+            pieceSetKey: externalPrincipal.pieceSetKey,
             piecesTags: externalPrincipal.pieces.tags,
             piecesFilterType: externalPrincipal.pieces.filterType,
             log,
         })
 
-        const user = await getOrCreateUser(externalPrincipal, log)
+        const { user, created } = await getOrCreateUser(externalPrincipal, log)
 
         await projectMemberService(log).upsert({
             projectId: project.id,
@@ -83,57 +74,69 @@ export const managedAuthnService = (log: FastifyBaseLogger) => ({
             tokenVersion: identity.tokenVersion,
         }, 7 * 24 * 60 * 60)
         return {
-            id: user.id,
-            platformRole: user.platformRole,
-            status: user.status,
-            externalId: user.externalId,
-            platformId: user.platformId,
-            firstName: identity.firstName,
-            lastName: identity.lastName,
-            email: identity.email,
-            trackEvents: identity.trackEvents,
-            newsLetter: identity.newsLetter,
-            verified: identity.verified,
-            token,
-            projectId: project.id,
+            response: {
+                id: user.id,
+                platformRole: user.platformRole,
+                status: user.status,
+                externalId: user.externalId,
+                platformId: user.platformId,
+                firstName: identity.firstName,
+                lastName: identity.lastName,
+                email: identity.email,
+                trackEvents: identity.trackEvents,
+                newsLetter: identity.newsLetter,
+                verified: identity.verified,
+                token,
+                projectId: project.id,
+            },
+            signedUp: created,
         }
     },
 })
 
-type UpdateProjectLimitsParams =
-    {
-        platformId: string
-        projectId: string
-        piecesTags: string[]
-        piecesFilterType: PiecesFilterType
-        log: FastifyBaseLogger
+type ApplyProjectPieceAccessParams = {
+    platformId: string
+    projectId: string
+    pieceSetKey: string | undefined
+    piecesTags: string[]
+    piecesFilterType: PiecesFilterType
+    log: FastifyBaseLogger
+}
+
+const applyProjectPieceAccess = async ({ platformId, projectId, pieceSetKey, piecesTags, piecesFilterType, log }: ApplyProjectPieceAccessParams): Promise<void> => {
+    // Resolve which named set to assign: the explicit SDK piece-set key, or (legacy) the first
+    // pieces tag. Multi-tag is unused, so only the first tag is honored; each tag maps to a
+    // named set (key = tagName) created by the backfill migration.
+    const targetKey = pieceSetKey
+        ?? (piecesFilterType === PiecesFilterType.ALLOWED ? piecesTags[0] : undefined)
+
+    const set = isNil(targetKey)
+        ? null
+        : await pieceSetRepo().findOneBy({ platformId, key: targetKey })
+
+    if (!isNil(set)) {
+        await pieceSetService(log).assignProject({ pieceSet: set, projectId })
+        return
     }
 
-const updateProjectLimits = async ({ platformId, projectId, piecesTags, piecesFilterType, log }: UpdateProjectLimitsParams): Promise<void> => {
-    const pieces = await getPiecesList({
-        platformId,
-        projectId,
-        piecesTags,
-        piecesFilterType,
-    })
-    await projectLimitsService(log).upsert({
-        nickname: 'default-embeddings-limit',
-        pieces,
-        piecesFilterType,
-    }, projectId)
+    if (!isNil(targetKey)) {
+        log.warn({ platform: { id: platformId }, project: { id: projectId } }, `[managedAuthn] pieceSet key "${targetKey}" not found — falling back to default`)
+    }
+    const defaultSet = await pieceSetService(log).getOrCreateDefaultPieceSet(platformId)
+    await pieceSetService(log).assignProject({ pieceSet: defaultSet, projectId })
 }
 
 const getOrCreateUser = async (
     params: GetOrCreateUserParams,
     log: FastifyBaseLogger,
-): Promise<User> => {
+): Promise<GetOrCreateUserResult> => {
     const existingUser = await userService(log).getByPlatformAndExternalId({
         platformId: params.platformId,
         externalId: params.externalUserId,
     })
 
     if (!isNil(existingUser)) {
-        return existingUser
+        return { user: existingUser, created: false }
     }
     const identity = await getOrCreateUserIdentity(params, log)
     const user = await userService(log).create({
@@ -142,7 +145,7 @@ const getOrCreateUser = async (
         identityId: identity.id,
         platformRole: PlatformRole.MEMBER,
     })
-    return user
+    return { user, created: true }
 }
 
 const getOrCreateUserIdentity = async (
@@ -192,24 +195,6 @@ const getOrCreateProject = async ({
     return { project, isNewProject: true }
 }
 
-const getPiecesList = async ({
-    piecesFilterType,
-    piecesTags,
-    platformId,
-}: UpdateProjectLimits): Promise<string[]> => {
-    switch (piecesFilterType) {
-        case PiecesFilterType.ALLOWED: {
-            return pieceTagService.findByPlatformAndTags(
-                platformId,
-                piecesTags,
-            )
-        }
-        case PiecesFilterType.NONE: {
-            return []
-        }
-    }
-}
-
 function generateEmailHash(params: { platformId: string, externalUserId: string }): string {
     const inputString = `managed_${params.platformId}_${params.externalUserId}`
     return cleanEmailOtherwiseCompareFails(createHash('sha256').update(inputString).digest('hex'))
@@ -223,6 +208,11 @@ type AuthenticateParams = {
     externalAccessToken: string
 }
 
+type GetOrCreateUserResult = {
+    user: User
+    created: boolean
+}
+
 type GetOrCreateUserParams = {
     platformId: string
     externalUserId: string
@@ -234,11 +224,4 @@ type GetOrCreateUserParams = {
 type GetOrCreateProjectParams = {
     platformId: string
     externalProjectId: string
-}
-
-type UpdateProjectLimits = {
-    platformId: string
-    projectId: string
-    piecesTags: string[]
-    piecesFilterType: PiecesFilterType
 }

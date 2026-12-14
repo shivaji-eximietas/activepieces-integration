@@ -3,6 +3,7 @@ import {
   ApFlagId,
   ThirdPartyAuthnProviderEnum,
   ThirdPartyAuthnProvidersToShowMap,
+  TelemetryEventName,
 } from '@activepieces/shared';
 import { t } from 'i18next';
 import React from 'react';
@@ -10,22 +11,49 @@ import React from 'react';
 import { authenticationApi } from '@/api/authentication-api';
 import GoogleIcon from '@/assets/img/custom/auth/google-icon.svg';
 import SamlIcon from '@/assets/img/custom/auth/saml.svg';
+import { useTelemetry } from '@/components/providers/telemetry-provider';
 import { Button } from '@/components/ui/button';
 import { internalErrorToast } from '@/components/ui/sonner';
 import { oauth2Utils } from '@/features/connections/utils/oauth2-utils';
 import { flagsHooks } from '@/hooks/flags-hooks';
 
+import { useStartSamlLogin } from '../hooks/use-start-saml-login';
+
+// Mirrors the render gates below so callers can hide surrounding chrome — an
+// "or" divider — or place each provider themselves. SAML is offered on cloud
+// for enterprise SSO, and self-hosted only once a SAML config exists.
+function useThirdPartyAvailability(): ThirdPartyAvailability {
+  const { data: thirdPartyAuthProviders } =
+    flagsHooks.useFlag<ThirdPartyAuthnProvidersToShowMap>(
+      ApFlagId.THIRD_PARTY_AUTH_PROVIDERS_TO_SHOW_MAP,
+    );
+  const { data: edition } = flagsHooks.useFlag<ApEdition>(ApFlagId.EDITION);
+  const isCloud = edition === ApEdition.CLOUD;
+  return {
+    google: Boolean(thirdPartyAuthProviders?.google),
+    saml: isCloud || Boolean(thirdPartyAuthProviders?.saml),
+    samlIsCloud: isCloud,
+  };
+}
+
+function useShowThirdPartyProviders(): boolean {
+  const { google, saml } = useThirdPartyAvailability();
+  return google || saml;
+}
+
 const ThirdPartyIcon = ({ icon }: { icon: string }) => {
-  return <img src={icon} alt="icon" width={24} height={24} className="mr-2" />;
+  return <img src={icon} alt="icon" width={18} height={18} className="mr-2" />;
 };
 
 const ThirdPartyLogin = React.memo(
   ({
     isSignUp,
     onSamlClick,
+    hideSaml = false,
   }: {
     isSignUp: boolean;
     onSamlClick: () => void;
+    hideSaml?: boolean;
   }) => {
     const { data: thirdPartyAuthProviders } =
       flagsHooks.useFlag<ThirdPartyAuthnProvidersToShowMap>(
@@ -37,6 +65,11 @@ const ThirdPartyLogin = React.memo(
     const { data: edition } = flagsHooks.useFlag<ApEdition>(ApFlagId.EDITION);
     const isCloud = edition === ApEdition.CLOUD;
     const thirdPartyLogin = oauth2Utils.useThirdPartyLogin();
+    const startSamlLogin = useStartSamlLogin();
+    const { capture } = useTelemetry();
+    const availability = useThirdPartyAvailability();
+    const showProviders =
+      availability.google || (!hideSaml && availability.saml);
 
     const handleProviderClick = async (
       event: React.MouseEvent<HTMLButtonElement, MouseEvent>,
@@ -44,6 +77,15 @@ const ThirdPartyLogin = React.memo(
     ) => {
       event.preventDefault();
       event.stopPropagation();
+      capture({
+        name: TelemetryEventName.FEDERATED_LOGIN_STARTED,
+        payload: {
+          provider:
+            providerName === ThirdPartyAuthnProviderEnum.GOOGLE
+              ? 'google'
+              : 'saml',
+        },
+      });
       const { loginUrl } = await authenticationApi.getFederatedAuthLoginUrl(
         providerName,
       );
@@ -55,27 +97,37 @@ const ThirdPartyLogin = React.memo(
       thirdPartyLogin(loginUrl, providerName);
     };
 
+    if (!showProviders) {
+      return null;
+    }
+
     return (
       <div className="flex flex-col gap-4">
         {thirdPartyAuthProviders?.google && (
           <Button
             variant="outline"
-            className="w-full rounded-sm"
+            size="lg"
+            className="w-full rounded-xl font-normal"
             onClick={(e) =>
               handleProviderClick(e, ThirdPartyAuthnProviderEnum.GOOGLE)
             }
           >
             <ThirdPartyIcon icon={GoogleIcon} />
-            {isSignUp
-              ? `${t(`Sign up With`)} ${t('Google')}`
-              : `${t(`Sign in With`)} ${t('Google')}`}
+            {t('Continue with Google')}
           </Button>
         )}
-        {isCloud && (
+        {!hideSaml && isCloud && (
           <Button
             variant="outline"
-            className="w-full rounded-sm"
-            onClick={onSamlClick}
+            size="lg"
+            className="w-full rounded-xl font-normal"
+            onClick={() => {
+              capture({
+                name: TelemetryEventName.FEDERATED_LOGIN_STARTED,
+                payload: { provider: 'saml' },
+              });
+              onSamlClick();
+            }}
           >
             <ThirdPartyIcon icon={SamlIcon} />
             {isSignUp
@@ -83,12 +135,17 @@ const ThirdPartyLogin = React.memo(
               : `${t(`Sign in With`)} ${t('SAML')}`}
           </Button>
         )}
-        {!isCloud && thirdPartyAuthProviders?.saml && (
+        {!hideSaml && !isCloud && thirdPartyAuthProviders?.saml && (
           <Button
             variant="outline"
-            className="w-full rounded-sm"
+            size="lg"
+            className="w-full rounded-xl font-normal"
             onClick={() => {
-              window.location.href = '/api/v1/authn/saml/login';
+              capture({
+                name: TelemetryEventName.FEDERATED_LOGIN_STARTED,
+                payload: { provider: 'saml' },
+              });
+              startSamlLogin();
             }}
           >
             <ThirdPartyIcon icon={SamlIcon} />
@@ -103,4 +160,15 @@ const ThirdPartyLogin = React.memo(
 );
 
 ThirdPartyLogin.displayName = 'ThirdPartyLogin';
-export { ThirdPartyLogin };
+
+export {
+  ThirdPartyLogin,
+  useShowThirdPartyProviders,
+  useThirdPartyAvailability,
+};
+
+type ThirdPartyAvailability = {
+  google: boolean;
+  saml: boolean;
+  samlIsCloud: boolean;
+};

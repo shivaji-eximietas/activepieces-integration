@@ -7,13 +7,14 @@ import {
 	verifyWebhookSignature,
 	getAttachmentFullDetails,
 } from '../common';
-import { WebhookHandshakeStrategy } from '@activepieces/shared';
+import { WebhookHandshakeStrategy } from '@activepieces/pieces-framework';
 
 const TRIGGER_KEY = 'smartsheet_new_attachment_trigger';
 
 export const newAttachmentTrigger = createTrigger({
 	auth: smartsheetAuth,
 	name: 'new_attachment_',
+	classification: 'READ',
 	displayName: 'New Attachment Added',
 	description: 'Triggers when a new attachment is added to a row or sheet.',
 	aiMetadata: {

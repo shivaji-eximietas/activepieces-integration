@@ -1,150 +1,310 @@
-import { ApFlagId } from '@activepieces/shared';
+import { ApEdition, ApFlagId, isNil } from '@activepieces/shared';
 import { t } from 'i18next';
-import { Cpu, HardDrive, MemoryStick, Package } from 'lucide-react';
+import {
+  Boxes,
+  Cpu,
+  ExternalLink,
+  GitCompareArrows,
+  HardDrive,
+  Info,
+  MemoryStick,
+  Package,
+  Server,
+} from 'lucide-react';
 import React from 'react';
 import semver from 'semver';
 
+import {
+  SettingsPanel,
+  SettingsRow,
+  StatusDot,
+  adminSurface,
+} from '@/app/components/admin';
+import { DataFetchErrorState } from '@/components/custom/data-fetch-error-state';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { healthQueries } from '@/features/platform-admin';
 import { flagsHooks } from '@/hooks/flags-hooks';
+import { AdminControl, adminControl } from '@/lib/admin-control';
+import { HealthCheckStatus } from '@/lib/statuses';
 
-import { CheckItem } from './check-item';
 import { DailyHealthStrip } from './daily-health-strip';
+
+const HARDWARE_DOCS_LINK =
+  'https://www.activepieces.com/docs/install/configuration/hardware#technical-specifications';
+
+const PRODUCTION_SETUP_LINK =
+  'https://www.activepieces.com/docs/install/configure-operate/production-setup#what-it-looks-like';
+
+// Matches UNKNOWN_VERSION in @activepieces/server-utils: the sentinel the backend reports when
+// it could not read its release from package.json. Not importable here (server-only package).
+const UNREADABLE_RELEASE_VERSION = '0.0.0';
+
+const CLOUD_HIDDEN_ROW_IDS = ['version', 'release-integrity'];
 
 type SystemHealthTabProps = {
   onSeeRuns: () => void;
 };
 
 export function SystemHealthTab({ onSeeRuns }: SystemHealthTabProps) {
-  const { data: currentVersion } = flagsHooks.useFlag<string>(
-    ApFlagId.CURRENT_VERSION,
-  );
-  const { data: latestVersion } = flagsHooks.useFlag<string>(
-    ApFlagId.LATEST_VERSION,
-  );
-  const { data: systemHealth, isPending } = healthQueries.useSystemHealth();
+  const { data: edition } = flagsHooks.useFlag<ApEdition>(ApFlagId.EDITION);
+  const isCloud = edition === ApEdition.CLOUD;
+  const {
+    data: systemHealth,
+    isPending,
+    isLoadingError,
+    refetch,
+  } = healthQueries.useSystemHealth();
+  const latestVersion = systemHealth?.latestVersion;
+  const release = systemHealth?.release;
+  const currentVersion = release?.current;
 
   const isVersionUpToDate = React.useMemo(() => {
     if (!currentVersion || !latestVersion) return false;
     return semver.gte(currentVersion, latestVersion);
   }, [currentVersion, latestVersion]);
 
-  const technicalChecks = [
+  const releaseIntegrityOk =
+    !!release &&
+    release.current !== UNREADABLE_RELEASE_VERSION &&
+    release.workers.versionMismatched === 0;
+  const releaseIntegrityMessage = (() => {
+    if (!release) {
+      return null;
+    }
+    if (release.current === UNREADABLE_RELEASE_VERSION) {
+      return t(
+        'The release version could not be read from package.json (reported as 0.0.0). Worker job dispatch is gated and will not recover until the deployment is fixed.',
+      );
+    }
+    if (release.workers.versionMismatched > 0) {
+      return t(
+        '{count, plural, =1 {# connected worker is running an incompatible version ({versions}). Job dispatch is paused for it until it is upgraded to {current}.} other {# connected workers are running incompatible versions ({versions}). Job dispatch is paused for them until they are upgraded to {current}.}}',
+        {
+          count: release.workers.versionMismatched,
+          versions: release.workers.mismatchedVersions.join(', '),
+          current: release.current,
+        },
+      );
+    }
+    return t(
+      'All {total, plural, =1 {# connected worker matches} other {# connected workers match}} the app release {current}.',
+      { total: release.workers.total, current: release.current },
+    );
+  })();
+
+  const allAppRows: HealthRow[] = [
     {
       id: 'version',
-      title: t('Version Check'),
-      icon: <Package />,
-      isChecked: isVersionUpToDate,
-      message: (
-        <div>
-          <div className="flex flex-row gap-4 items-center">
-            <span>
-              <b>{t('Current Version')}</b>: {currentVersion || t('Unknown')}
-            </span>
-            <span>
-              <b>{t('Latest Version')}</b>: {latestVersion || t('Unknown')}
-            </span>
-          </div>
-          <div className="mt-2 flex flex-col gap-1">
-            {!isVersionUpToDate ? (
-              <>
-                <span>
-                  {t(
-                    'A new version is available. Upgrade now to enjoy the latest features, improvements, and bug fixes.',
-                  )}
-                </span>
-                <span>
-                  {t('See the')}{' '}
-                  <a
-                    className="font-medium text-blue-600 dark:text-blue-500 hover:underline"
-                    href="https://github.com/activepieces/activepieces/releases"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {t('release changelog')}
-                  </a>
-                  .
-                </span>
-              </>
-            ) : null}
-          </div>
-        </div>
-      ),
+      title: t('Version'),
+      icon: <Package className="size-4" />,
+      status: isVersionUpToDate
+        ? HealthCheckStatus.PASSED
+        : HealthCheckStatus.FAILED,
       link: 'https://github.com/activepieces/activepieces/releases',
-    },
-    {
-      id: 'disk-size',
-      title: t('Disk Size'),
-      icon: <HardDrive />,
-      isChecked: systemHealth?.disk,
       message: (
-        <span>
-          {systemHealth?.disk
-            ? t(
-                'The server has sufficient disk space. At least 30GB of disk space is required for optimal operation.',
-              )
-            : t(
-                'Insufficient disk space. A minimum of 30GB is required for Activepieces to function properly.',
-              )}
+        <span className="flex flex-wrap items-center gap-x-2">
+          <span>
+            {t('Current')} {currentVersion || t('Unknown')}
+          </span>
+          <span className="size-1 rounded-full bg-gray-6" />
+          <span>
+            {t('Latest')} {latestVersion || t('Unknown')}
+          </span>
         </span>
       ),
-      loading: isPending,
-      link: 'https://www.activepieces.com/docs/install/configuration/hardware#technical-specifications',
     },
     {
-      id: 'ram',
+      id: 'release-integrity',
+      title: t('Release Integrity'),
+      icon: <GitCompareArrows className="size-4" />,
+      status: releaseIntegrityOk
+        ? HealthCheckStatus.PASSED
+        : HealthCheckStatus.FAILED,
+      link: 'https://www.activepieces.com/docs/install/configuration/overview',
+      message: releaseIntegrityMessage,
+    },
+    {
+      id: 'app-disk',
+      title: t('Disk'),
+      icon: <HardDrive className="size-4" />,
+      status: toStatus(systemHealth?.disk),
+      link: HARDWARE_DOCS_LINK,
+      message: t('At least 30GB of disk space is required.'),
+    },
+    {
+      id: 'app-ram',
       title: t('RAM'),
-      icon: <MemoryStick />,
-      isChecked: systemHealth?.ram,
-      message: (
-        <span>
-          {systemHealth?.ram
-            ? t(
-                'The server meets the minimum RAM requirement. At least 4GB RAM is needed for stable performance.',
-              )
-            : t(
-                'Insufficient RAM. A minimum of 4GB RAM is required for optimal operation.',
-              )}
-        </span>
-      ),
-      link: 'https://www.activepieces.com/docs/install/configuration/hardware#technical-specifications',
-      loading: isPending,
+      icon: <MemoryStick className="size-4" />,
+      status: toStatus(systemHealth?.appRam),
+      link: HARDWARE_DOCS_LINK,
+      message: t('At least 2GB of RAM is required.'),
     },
     {
-      id: 'cpu',
-      title: t('CPU Cores'),
-      icon: <Cpu />,
-      isChecked: systemHealth?.cpu,
-      message: (
-        <span>
-          {systemHealth?.cpu
-            ? t(
-                'The server has enough CPU resources. At least 1 CPU core is required to run Activepieces.',
-              )
-            : t(
-                'Not enough CPU resources. At least 1 CPU core is necessary to operate Activepieces.',
-              )}
-        </span>
-      ),
-      link: 'https://www.activepieces.com/docs/install/configuration/hardware#technical-specifications',
-      loading: isPending,
+      id: 'app-cpu',
+      title: t('CPU'),
+      icon: <Cpu className="size-4" />,
+      status: toStatus(systemHealth?.appCpu),
+      link: HARDWARE_DOCS_LINK,
+      message: t('At least 1 CPU core is required.'),
+    },
+  ];
+  const appRows = isCloud
+    ? allAppRows.filter((row) => !CLOUD_HIDDEN_ROW_IDS.includes(row.id))
+    : allAppRows;
+
+  const workersConnected = !isNil(systemHealth?.workerRam);
+
+  const workerRows: HealthRow[] = [
+    {
+      id: 'worker-ram',
+      title: t('RAM'),
+      icon: <MemoryStick className="size-4" />,
+      status: toStatus(systemHealth?.workerRam),
+      link: HARDWARE_DOCS_LINK,
+      message: workersConnected
+        ? t('At least 1GB of RAM is required per worker.')
+        : t('No workers are connected.'),
+    },
+    {
+      id: 'worker-cpu',
+      title: t('CPU'),
+      icon: <Cpu className="size-4" />,
+      status: toStatus(systemHealth?.workerCpu),
+      link: HARDWARE_DOCS_LINK,
+      message: workersConnected
+        ? t('At least 0.5 CPU core is required per worker.')
+        : t('No workers are connected.'),
     },
   ];
 
   return (
-    <div className="flex flex-col gap-4">
-      {technicalChecks.map((check) => (
-        <CheckItem
-          key={check.id}
-          id={check.id}
-          title={check.title}
-          isChecked={check.isChecked ?? false}
-          message={check.message}
-          loading={check.loading ?? false}
-          link={check.link}
-          icon={check.icon}
+    <>
+      <Alert variant="primary">
+        <Info />
+        <AlertDescription className="text-pretty">
+          {t(
+            'In production setups, we recommend a ratio of about 1 app instance to 10 workers.',
+          )}{' '}
+          <a
+            {...adminControl(AdminControl.HEALTH_PRODUCTION_SETUP_LINK)}
+            href={PRODUCTION_SETUP_LINK}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {t('Learn more')}
+          </a>
+        </AlertDescription>
+      </Alert>
+      {isLoadingError ? (
+        <DataFetchErrorState
+          variant="section"
+          entity={t('system health')}
+          onRetry={refetch}
+          className={adminSurface.card}
         />
-      ))}
+      ) : (
+        <>
+          <HealthCard
+            title={t('App')}
+            description={t('API server, UI and webhook routing')}
+            icon={<Server className="size-4" />}
+            rows={appRows}
+            loading={isPending}
+          />
+          <HealthCard
+            title={t('Workers')}
+            description={t('Machines that execute your flows')}
+            icon={<Boxes className="size-4" />}
+            rows={workerRows}
+            loading={isPending}
+          />
+        </>
+      )}
       <DailyHealthStrip onSeeRuns={onSeeRuns} />
-    </div>
+    </>
   );
 }
+
+function toStatus(value: boolean | null | undefined): HealthCheckStatus {
+  if (value === null) return HealthCheckStatus.NOT_APPLICABLE;
+  if (value === undefined) return HealthCheckStatus.LOADING;
+  return value ? HealthCheckStatus.PASSED : HealthCheckStatus.FAILED;
+}
+
+function HealthCard({
+  title,
+  description,
+  icon,
+  rows,
+  loading,
+}: {
+  title: string;
+  description: string;
+  icon: React.ReactNode;
+  rows: HealthRow[];
+  loading: boolean;
+}) {
+  return (
+    <SettingsPanel
+      title={
+        <span className="flex items-center gap-2">
+          {icon}
+          {title}
+        </span>
+      }
+      description={description}
+      flush
+    >
+      {rows.map((row) => (
+        <HealthRowItem key={row.id} row={row} loading={loading} />
+      ))}
+    </SettingsPanel>
+  );
+}
+
+function HealthRowItem({ row, loading }: { row: HealthRow; loading: boolean }) {
+  const status = loading ? HealthCheckStatus.LOADING : row.status;
+  return (
+    <SettingsRow
+      icon={row.icon}
+      title={
+        <>
+          {row.title}
+          {row.link && (
+            <a
+              {...adminControl(AdminControl.HEALTH_CHECK_DOCS_LINK)}
+              href={row.link}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={t('Open docs')}
+              className="text-gray-11 hover:text-gray-12"
+            >
+              <ExternalLink aria-hidden className="size-3.5" />
+            </a>
+          )}
+        </>
+      }
+      description={row.message}
+    >
+      <StatusDot status={status} pulse={status === HealthCheckStatus.LOADING}>
+        {STATUS_LABEL[status]()}
+      </StatusDot>
+    </SettingsRow>
+  );
+}
+
+const STATUS_LABEL: Record<HealthCheckStatus, () => string> = {
+  [HealthCheckStatus.LOADING]: () => t('Checking'),
+  [HealthCheckStatus.PASSED]: () => t('Passed'),
+  [HealthCheckStatus.FAILED]: () => t('Needs attention'),
+  [HealthCheckStatus.NOT_APPLICABLE]: () => t('Not applicable'),
+};
+
+type HealthRow = {
+  id: string;
+  title: string;
+  icon: React.ReactNode;
+  status: HealthCheckStatus;
+  message: React.ReactNode;
+  link?: string;
+};

@@ -1,7 +1,7 @@
 import { createTrigger, TriggerStrategy, Property } from '@activepieces/pieces-framework';
 import { HttpError } from '@activepieces/pieces-common';
 import { dimoAuth } from '../../auth';
-import { WebhookHandshakeStrategy } from '@activepieces/shared';
+import { WebhookHandshakeStrategy } from '@activepieces/pieces-framework';
 import { DimoClient, getNumberExpression } from '../../common/helpers';
 import { CreateWebhookParams, WebhookInfo, WebhookPayload } from '../../common/types';
 import { TriggerField } from '../../common/constants';
@@ -12,6 +12,7 @@ const TRIGGER_KEY = 'dimo-fuel-absolute-level-trigger';
 export const fuelAbsoluteTrigger = createTrigger({
 	auth: dimoAuth,
 	name: 'fuel-absolute-level-trigger',
+	classification: 'READ',
 	displayName: 'Fuel System Absolute Level Trigger',
 	description: 'Triggers when vehicle fuel system absolute level meets the specified condition.',
 	aiMetadata: {

@@ -2,6 +2,15 @@
 
 Used in both `createAction({ props: {...} })` and `createTrigger({ props: {...} })`.
 
+## Property descriptions are the agent's only signal
+
+The `description` on a property is what an LLM/MCP agent (and the human in the builder) reads to decide how to fill it — write it as a one-or-two-sentence spec, not a label:
+
+- **State the format, not just the concept.** `"Issue title. Max 255 characters."` beats `"The title"`.
+- **Bake a realistic sample into the prose** when format matters — actual ID shapes (`'cus_abc123xyz'`), ISO 8601 dates (`'2026-04-17T10:30:00Z'`), full URLs with protocol. There is no separate example field; the description carries the whole signal. E.g. `"Current status of the record. One of: 'open', 'in_progress', 'closed'."`
+- **Skip samples** when the prop is self-explanatory (a boolean checkbox), or when values come from the API at runtime (`Property.Dropdown`, `Property.DynamicProperties`).
+- **Never use placeholder-only samples** — `'string'`, `'value'`, `'<your API key>'`, empty `{}`/`[]`.
+
 ---
 
 ## Text
@@ -120,7 +129,7 @@ Property.StaticMultiSelectDropdown({
 
 ## Dynamic Dropdown (fetches from API)
 
-> **Always pass `auth`.** Every `Property.Dropdown`, `Property.MultiSelectDropdown`, and `Property.DynamicProperties` whose `options`/`props` callback reads `auth` MUST set `auth: <pieceAuth>` (e.g. `auth: myAppAuth`). Without it, `auth` is `undefined` in the callback and the dropdown can never load. Import the auth object from the piece's `auth.ts` (or `../..`). See `packages/pieces/community/github/src/lib/common/index.ts` for the real pattern.
+> **Always pass `auth`.** Every `Property.Dropdown`, `Property.MultiSelectDropdown`, and `Property.DynamicProperties` whose `options`/`props` callback reads `auth` MUST set `auth: <pieceAuth>` (e.g. `auth: myAppAuth`). Without it, `auth` is `undefined` in the callback and the dropdown can never load. Import the auth object from `../auth` (relative to `src/lib/*`) — never from a re-export on `src/index.ts`. See `packages/pieces/community/github/src/lib/common/index.ts` for the real pattern.
 
 > **No cast needed — `auth` is already typed.** Setting `auth: myAppAuth` does double duty: it makes `auth` available in the callback *and* tells TypeScript the connection type. The framework uses that `auth` field purely to infer the type, so inside the callback `auth.secret_text` (SecretText), `auth.access_token` (OAuth2), and `auth.props.<field>` (CustomAuth) are all correctly typed — read them directly. Never write `auth as { secret_text: string }` or any cast; it's redundant and the repo bans casts. (Real no-cast examples: `airtable`, `baremetrics`, `todoist` common files.)
 

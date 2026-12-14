@@ -2,20 +2,24 @@ import { Property, createAction } from '@activepieces/pieces-framework';
 import { HttpMethod } from '@activepieces/pieces-common';
 import { salesforceAuth } from '../..';
 import { querySalesforceApi, salesforcesCommon } from '../common';
+import { rawQueryOutputSchema } from '../output-schemas';
 
 export const findRecord = createAction({
     auth: salesforceAuth,
     name: 'find_record',
+    classification: 'SEARCH',
     displayName: 'Find Record',
-    description: 'Finds a record by a field value.',
-    audience: 'both',
-    aiMetadata: { description: 'Look up records of a chosen Salesforce object where a single field equals an exact value (read-only, returns up to 2000 matches). Pick this for simple equality lookups by a known field such as Email or Name; for multi-condition filters, joins, or sorting use Run Query (SOQL) instead.', idempotent: true },
+    description: 'Finds records where a field equals a value, up to 200.',
+    audience: 'human',
+    aiMetadata: { description: 'Look up records of a chosen Salesforce object where a single field equals an exact value (read-only, returns up to 200 matches). Pick this for simple equality lookups by a known field such as Email or Name; for multi-condition filters, joins, or sorting use Run Query (SOQL) instead.', idempotent: true },
+    outputSchema: rawQueryOutputSchema,
     props: {
         object: salesforcesCommon.object,
         field: salesforcesCommon.field,
         search_value: Property.ShortText({
             displayName: 'Search Value',
-            description: 'The value to search for in the selected field.',
+            description: 'Matched exactly against the field.',
+            placeholder: 'Acme',
             required: true,
         })
     },
@@ -26,9 +30,9 @@ export const findRecord = createAction({
             throw new Error('Object and Field must be selected.');
         }
 
-        const escapedSearchValue = search_value.replace(/'/g, "\\'");
+        const escapedSearchValue = search_value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
-        const query = `SELECT FIELDS(ALL) FROM ${object} WHERE ${field} = '${escapedSearchValue}' LIMIT 2000`;
+        const query = `SELECT FIELDS(ALL) FROM ${object} WHERE ${field} = '${escapedSearchValue}' LIMIT 200`;
 
         const response = await querySalesforceApi(
             HttpMethod.GET,

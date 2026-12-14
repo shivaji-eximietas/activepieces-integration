@@ -1,7 +1,11 @@
 import {
   ActionPreviewEvent,
   ActionReceiptEvent,
-  ChatAgentEventType,
+  BuildPlanEvent,
+  AgentEventType,
+  FileProducedEvent,
+  ImageGeneratedEvent,
+  SubagentProgressEvent,
   ToolProgressEvent,
   WebsocketClientEvent,
 } from '@activepieces/shared';
@@ -9,12 +13,13 @@ import { UIMessageChunk } from 'ai';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useSocket } from '@/components/providers/socket-provider';
+import { chatDebug } from '@/lib/chat-debug-logger';
 
 import { ChatUIMessage } from './chat-types';
 import { chunkReducer, StreamingState } from './chunk-reducer';
+import { followAlong, RunContext } from './follow/follow-along';
 
 const THROTTLE_MS = 100;
-const STREAM_TIMEOUT_MS = 2 * 60 * 1000;
 const STALE_CHECK_INTERVAL_MS = 15_000;
 
 export function useStreamingReducer({
@@ -22,14 +27,23 @@ export function useStreamingReducer({
   onToolProgress,
   onActionPreview,
   onActionReceipt,
+  onImageGenerated,
+  onFileProduced,
+  onBuildPlan,
+  onSubagentProgress,
   onStreamFinished,
   onStreamError,
   onStaleCheck,
+  onChunks,
 }: {
   onTitleUpdate: (title: string) => void;
   onToolProgress: (event: ToolProgressEvent) => void;
   onActionPreview: (event: ActionPreviewEvent) => void;
   onActionReceipt: (event: ActionReceiptEvent) => void;
+  onImageGenerated: (event: ImageGeneratedEvent) => void;
+  onFileProduced: (event: FileProducedEvent) => void;
+  onBuildPlan: (event: BuildPlanEvent) => void;
+  onSubagentProgress: (event: SubagentProgressEvent) => void;
   onStreamFinished: (conversationId: string) => void;
   onStreamError: (params: {
     conversationId: string;
@@ -37,6 +51,7 @@ export function useStreamingReducer({
     errorCode?: string;
   }) => void;
   onStaleCheck: (conversationId: string) => void;
+  onChunks?: (chunks: readonly unknown[]) => void;
 }) {
   const socket = useSocket();
 
@@ -44,23 +59,34 @@ export function useStreamingReducer({
     useState<ChatUIMessage | null>(null);
   const [streamPhase, setStreamPhase] = useState<StreamPhase>('idle');
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [isResumedStream, setIsResumedStream] = useState(false);
 
   const streamPhaseRef = useRef<StreamPhase>('idle');
   const streamGenerationRef = useRef(0);
   const reducerStateRef = useRef<StreamingState | null>(null);
   const chunkBufferRef = useRef<UIMessageChunk[]>([]);
   const throttleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const streamTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
+  const followRunRef = useRef<RunContext | null>(null);
 
   const onTitleUpdateRef = useRef(onTitleUpdate);
   onTitleUpdateRef.current = onTitleUpdate;
+  const onChunksRef = useRef(onChunks);
+  onChunksRef.current = onChunks;
   const onToolProgressRef = useRef(onToolProgress);
   onToolProgressRef.current = onToolProgress;
   const onActionPreviewRef = useRef(onActionPreview);
   onActionPreviewRef.current = onActionPreview;
   const onActionReceiptRef = useRef(onActionReceipt);
   onActionReceiptRef.current = onActionReceipt;
+  const onImageGeneratedRef = useRef(onImageGenerated);
+  onImageGeneratedRef.current = onImageGenerated;
+  const onFileProducedRef = useRef(onFileProduced);
+  onFileProducedRef.current = onFileProduced;
+  const onBuildPlanRef = useRef(onBuildPlan);
+  onBuildPlanRef.current = onBuildPlan;
+  const onSubagentProgressRef = useRef(onSubagentProgress);
+  onSubagentProgressRef.current = onSubagentProgress;
   const onStreamFinishedRef = useRef(onStreamFinished);
   onStreamFinishedRef.current = onStreamFinished;
   const onStreamErrorRef = useRef(onStreamError);
@@ -88,7 +114,16 @@ export function useStreamingReducer({
     if (!state) return;
 
     chunkReducer.applyChunks({ state, chunks });
-    setStreamingMessage(chunkReducer.snapshotMessage({ state }));
+    const snapshot = chunkReducer.snapshotMessage({ state });
+    setStreamingMessage(snapshot);
+    chatDebug.debug(
+      {
+        render: { kind: 'streaming-message' },
+        partCount: snapshot.parts.length,
+        appliedChunks: chunks.length,
+      },
+      'ui rendered streaming message',
+    );
   }, []);
 
   const scheduleFlush = useCallback(() => {
@@ -105,16 +140,16 @@ export function useStreamingReducer({
       clearTimeout(throttleTimerRef.current);
       throttleTimerRef.current = null;
     }
-    if (streamTimeoutRef.current !== null) {
-      clearTimeout(streamTimeoutRef.current);
-      streamTimeoutRef.current = null;
-    }
     if (staleCheckTimerRef.current !== null) {
       clearInterval(staleCheckTimerRef.current);
       staleCheckTimerRef.current = null;
     }
     chunkBufferRef.current = [];
     reducerStateRef.current = null;
+    if (followRunRef.current) {
+      followAlong.endRun(followRunRef.current);
+      followRunRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
@@ -127,6 +162,7 @@ export function useStreamingReducer({
 
   const setActiveRunId = useCallback((runId: string) => {
     activeRunIdRef.current = runId;
+    chatDebug.setContext({ run: { id: runId } });
   }, []);
 
   const startStream = useCallback(
@@ -137,8 +173,17 @@ export function useStreamingReducer({
       },
     ) => {
       teardown();
+      setIsResumedStream(!!options?.initialParts?.length);
       streamGenerationRef.current++;
       activeRunIdRef.current = undefined;
+      chatDebug.setContext({ conversation: { id: conversationId } });
+      chatDebug.info(
+        {
+          conversation: { id: conversationId },
+          generation: streamGenerationRef.current,
+        },
+        'stream started',
+      );
 
       lastChunkTimeRef.current = Date.now();
       reducerStateRef.current = chunkReducer.createStreamingState({
@@ -177,48 +222,108 @@ export function useStreamingReducer({
       const expectedGeneration = streamGenerationRef.current;
 
       const handler = (event: SocketEvent) => {
-        if (event.conversationId !== conversationId) return;
-        if (streamGenerationRef.current !== expectedGeneration) return;
+        if (event.conversationId !== conversationId) {
+          chatDebug.debug(
+            {
+              droppedReason: 'conversation-mismatch',
+              eventConversationId: event.conversationId,
+            },
+            'ws event dropped',
+          );
+          return;
+        }
+        if (streamGenerationRef.current !== expectedGeneration) {
+          chatDebug.debug(
+            {
+              droppedReason: 'stale-generation',
+              expectedGeneration,
+              currentGeneration: streamGenerationRef.current,
+            },
+            'ws event dropped',
+          );
+          return;
+        }
         const runId = activeRunIdRef.current;
-        if (runId && event.runId && event.runId !== runId) return;
+        if (runId && event.runId && event.runId !== runId) {
+          chatDebug.debug(
+            {
+              droppedReason: 'run-mismatch',
+              expectedRunId: runId,
+              eventRunId: event.runId,
+            },
+            'ws event dropped',
+          );
+          return;
+        }
+        chatDebug.debug(
+          {
+            event: { type: event.type },
+            chunkCount: Array.isArray(event.data)
+              ? event.data.length
+              : undefined,
+          },
+          'ws event received',
+        );
 
-        if (event.type === ChatAgentEventType.CHUNK) {
+        if (event.type === AgentEventType.CHUNK) {
           updatePhase('streaming');
           lastChunkTimeRef.current = Date.now();
           const chunks = Array.isArray(event.data) ? event.data : [event.data];
+          if (!followRunRef.current) {
+            const sentRunId = activeRunIdRef.current;
+            followRunRef.current = {
+              conversationId,
+              runId:
+                sentRunId ??
+                event.runId ??
+                `${conversationId}:${expectedGeneration}`,
+              attach: sentRunId ? 'sent' : 'resumed',
+            };
+            followAlong.startRun(followRunRef.current);
+          }
+          followAlong.onChunks(chunks);
+          onChunksRef.current?.(chunks);
           for (const chunk of chunks) {
             chunkBufferRef.current.push(chunk as UIMessageChunk);
           }
           scheduleFlush();
-
-          if (streamTimeoutRef.current !== null) {
-            clearTimeout(streamTimeoutRef.current);
-          }
-          streamTimeoutRef.current = setTimeout(() => {
-            handleError({ errorMessage: 'Stream timed out' });
-          }, STREAM_TIMEOUT_MS);
-        } else if (event.type === ChatAgentEventType.ERROR) {
+        } else if (event.type === AgentEventType.ERROR) {
           const errorData = event.data as { message?: string; code?: string };
           handleError({
             errorMessage: errorData?.message ?? 'An error occurred',
             errorCode: errorData?.code,
           });
-        } else if (event.type === ChatAgentEventType.FINISHED) {
+        } else if (event.type === AgentEventType.FINISHED) {
           handleFinish();
-        } else if (event.type === ChatAgentEventType.TITLE_UPDATE) {
+        } else if (event.type === AgentEventType.TITLE_UPDATE) {
           const titleData = event.data as { title?: string };
           if (titleData?.title) {
             onTitleUpdateRef.current(titleData.title);
           }
-        } else if (event.type === ChatAgentEventType.TOOL_PROGRESS) {
+        } else if (event.type === AgentEventType.TOOL_PROGRESS) {
           lastChunkTimeRef.current = Date.now();
           onToolProgressRef.current(event.data as ToolProgressEvent);
-        } else if (event.type === ChatAgentEventType.ACTION_PREVIEW) {
+        } else if (event.type === AgentEventType.ACTION_PREVIEW) {
           lastChunkTimeRef.current = Date.now();
           onActionPreviewRef.current(event.data as ActionPreviewEvent);
-        } else if (event.type === ChatAgentEventType.ACTION_RECEIPT) {
+        } else if (event.type === AgentEventType.ACTION_RECEIPT) {
           lastChunkTimeRef.current = Date.now();
           onActionReceiptRef.current(event.data as ActionReceiptEvent);
+        } else if (event.type === AgentEventType.IMAGE) {
+          lastChunkTimeRef.current = Date.now();
+          onImageGeneratedRef.current(event.data as ImageGeneratedEvent);
+        } else if (event.type === AgentEventType.FILE) {
+          lastChunkTimeRef.current = Date.now();
+          onFileProducedRef.current(event.data as FileProducedEvent);
+        } else if (event.type === AgentEventType.BUILD_PLAN) {
+          lastChunkTimeRef.current = Date.now();
+          onBuildPlanRef.current(event.data as BuildPlanEvent);
+        } else if (
+          event.type === AgentEventType.SUBAGENT_PROGRESS &&
+          isSubagentProgressEvent(event.data)
+        ) {
+          lastChunkTimeRef.current = Date.now();
+          onSubagentProgressRef.current(event.data);
         }
       };
 
@@ -231,10 +336,12 @@ export function useStreamingReducer({
       };
       socket.on('connect', reconnectHandler);
 
-      streamTimeoutRef.current = setTimeout(() => {
-        handleError({ errorMessage: 'Stream timed out' });
-      }, STREAM_TIMEOUT_MS);
-
+      // No unilateral client-side stall timeout: a live worker can legitimately
+      // go quiet for minutes during a long tool/LLM step. The stale-check below
+      // is the sole stall-teardown path — it is server-authoritative (settles
+      // only when the conversation is no longer STREAMING), so a still-working
+      // turn is never torn down, and a dead worker is reclaimed once the server
+      // recovers the row to IDLE.
       staleCheckTimerRef.current = setInterval(() => {
         const timeSinceLastChunk = Date.now() - lastChunkTimeRef.current;
         if (timeSinceLastChunk < STALE_CHECK_INTERVAL_MS) return;
@@ -276,6 +383,7 @@ export function useStreamingReducer({
     streamPhase,
     streamGeneration: streamGenerationRef,
     streamError,
+    isResumedStream,
     startStream,
     setActiveRunId,
     stopStream,
@@ -293,3 +401,14 @@ type SocketEvent = {
 type StreamPhase = 'idle' | 'awaiting-stream' | 'streaming' | 'reconciling';
 
 export type { StreamPhase };
+
+function isSubagentProgressEvent(data: unknown): data is SubagentProgressEvent {
+  if (typeof data !== 'object' || data === null) return false;
+  return (
+    'toolCallId' in data &&
+    typeof data.toolCallId === 'string' &&
+    'data' in data &&
+    typeof data.data === 'object' &&
+    data.data !== null
+  );
+}

@@ -7,6 +7,7 @@ import { accountId, folderId, messageId } from '../common/props';
 export const getEmailDetailsAction = createAction({
 	auth: zohoMailAuth,
 	name: 'get_email_details',
+	classification: 'READ',
 	displayName: 'Get Email Details',
 	description: 'Retrieves full content and metadata of a specific email.',
 	audience: 'both',
@@ -19,8 +20,8 @@ export const getEmailDetailsAction = createAction({
 		accountId: accountId({ displayName: 'Account', required: true }),
 		folderId: folderId({ displayName: 'Folder', required: true }),
 		messageId: messageId({
-			displayName: 'Message ID',
-			description: 'The ID of the email message to retrieve.',
+			displayName: 'Email',
+			description: 'Pick from the 50 newest in the folder, or map a message ID.',
 			required: true,
 		}),
 	},

@@ -3,7 +3,11 @@ import {
   HttpRequest,
   httpClient,
 } from '@activepieces/pieces-common';
-import { createAction } from '@activepieces/pieces-framework';
+import {
+  MarkdownVariant,
+  Property,
+  createAction,
+} from '@activepieces/pieces-framework';
 
 import { acumbamailAuth } from '../auth';
 import { acumbamailCommon } from '../common';
@@ -11,6 +15,7 @@ import { acumbamailCommon } from '../common';
 export const deleteSubscriberListAction = createAction({
   auth: acumbamailAuth,
   name: 'acumbamail_delete_subscriber_list',
+  classification: 'DESTRUCTIVE',
   displayName: 'Delete Subscriber List',
   description: 'Deletes an existing subscriber list.',
   audience: 'both',
@@ -20,6 +25,10 @@ export const deleteSubscriberListAction = createAction({
     idempotent: true,
   },
   props: {
+    delete_warning: Property.MarkDown({
+      value: 'Deletes the list and everyone on it. This cannot be undone.',
+      variant: MarkdownVariant.WARNING,
+    }),
     listId: acumbamailCommon.listId,
   },
   async run(context) {

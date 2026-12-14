@@ -1,6 +1,24 @@
-import { Field, FieldType, PopulatedRecord } from '@activepieces/shared'
+import { tryCatch } from '@activepieces/core-utils'
+import { Field, FieldType, McpToolResult, PopulatedRecord } from '@activepieces/shared'
 import { z } from 'zod'
 import { fieldService } from '../../tables/field/field.service'
+import { tableService } from '../../tables/table/table.service'
+
+export async function resolveInternalTableId({ projectId, tableId }: { projectId: string, tableId: string }): Promise<string | null> {
+    const byId = await tryCatch(() => tableService.getOneOrThrow({ projectId, id: tableId }))
+    if (!byId.error) {
+        return byId.data.id
+    }
+    const byExternalId = await tryCatch(() => tableService.getOneByExternalIdOrThrow({ projectId, externalId: tableId }))
+    if (!byExternalId.error) {
+        return byExternalId.data.id
+    }
+    return null
+}
+
+export function tableNotFoundError(tableId: string): McpToolResult {
+    return { content: [{ type: 'text', text: `❌ Table "${tableId}" not found. Use ap_list_tables to see available tables.` }] }
+}
 
 export async function resolveFieldNamesForTable(
     projectId: string,
@@ -59,15 +77,16 @@ export function formatPopulatedRecord(record: PopulatedRecord): string {
 export function formatFieldInfo(field: Field): string {
     if (field.type === FieldType.STATIC_DROPDOWN) {
         const options = field.data.options.map(o => o.value).join(', ')
-        return `${field.name} (id: ${field.id}, type: ${field.type}, options: ${options})`
+        return `${field.name} (id: ${field.id}, externalId: ${field.externalId}, type: ${field.type}, options: ${options})`
     }
-    return `${field.name} (id: ${field.id}, type: ${field.type})`
+    return `${field.name} (id: ${field.id}, externalId: ${field.externalId}, type: ${field.type})`
 }
 
 export const FIELD_TYPE_VALUES = [
     FieldType.TEXT,
     FieldType.NUMBER,
     FieldType.DATE,
+    FieldType.DATETIME,
     FieldType.STATIC_DROPDOWN,
 ] as const
 

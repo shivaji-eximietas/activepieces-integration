@@ -5,55 +5,22 @@ import {
 } from '@activepieces/pieces-common';
 import { getGraphBaseUrl } from './microsoft-cloud';
 import { OAuth2PropertyValue, Property } from '@activepieces/pieces-framework';
-import { MarkdownVariant } from '@activepieces/shared';
+import { MarkdownVariant } from '@activepieces/pieces-framework';
 import dayjs from 'dayjs';
 import { oneDriveAuth } from '../auth';
 
 export const oneDriveCommon = {
   getBaseUrl: (cloud?: string | null) => getGraphBaseUrl(cloud) + '/v1.0/me/drive',
 
-  parentFolder: Property.Dropdown({
-    auth: oneDriveAuth,
+  folderDropdown: createFolderDropdown,
+
+  parentFolder: createFolderDropdown({
     displayName: 'Parent Folder',
-    required: false,
-    refreshers: ['auth'],
-    options: async ({ auth }) => {
-      if (!auth) {
-        return {
-          disabled: true,
-          options: [],
-          placeholder: 'Please authenticate first',
-        };
-      }
-
-      const authProp: OAuth2PropertyValue = auth as OAuth2PropertyValue;
-      const cloud = authProp.props?.['cloud'] as string | undefined;
-      let folders: { id: string; label: string }[] = [];
-
-      try {
-        folders = await getFoldersRecursively(authProp, 'root', '', [], cloud);
-      } catch (e) {
-        throw new Error(`Failed to get folders\nError:${e}`);
-      }
-
-      return {
-        disabled: false,
-        options: folders.map((folder: { id: string; label: string }) => {
-          return {
-            label: folder.label,
-            value: folder.id,
-          };
-        }),
-      };
-    },
+    description: 'Leave empty to use the root of your OneDrive.',
   }),
    parentFolderInfo : Property.MarkDown({
     value: 
-      `**Note**: If you can't find the folder in the dropdown list (which fetches up to 1000 folders), please click on the **(F)** and type the folder ID directly.\n
-
-      you can find the folder ID in the OneDrive URL after **?id=**, e.g., "onedrive.live.com/?id=**folder-id**&cid=some-other-id"
-
-    `,
+      'Folder not listed? The list shows up to 1,000 folders. Click ƒ on the field and paste the folder ID from the OneDrive URL (the part after `?id=`).',
     variant:MarkdownVariant.INFO
   }),
 
@@ -104,6 +71,46 @@ export const oneDriveCommon = {
     return files;
   },
 };
+
+function createFolderDropdown({ displayName, description, width }: { displayName: string; description?: string; width?: 'half' | 'full' }) {
+  return Property.Dropdown({
+    auth: oneDriveAuth,
+    displayName,
+    description,
+    width,
+    required: false,
+    refreshers: ['auth'],
+    options: async ({ auth }) => {
+      if (!auth) {
+        return {
+          disabled: true,
+          options: [],
+          placeholder: 'Please connect your account first',
+        };
+      }
+
+      const authProp: OAuth2PropertyValue = auth as OAuth2PropertyValue;
+      const cloud = authProp.props?.['cloud'] as string | undefined;
+      let folders: { id: string; label: string }[] = [];
+
+      try {
+        folders = await getFoldersRecursively(authProp, 'root', '', [], cloud);
+      } catch (e) {
+        throw new Error(`Failed to get folders\nError:${e}`);
+      }
+
+      return {
+        disabled: false,
+        options: folders.map((folder: { id: string; label: string }) => {
+          return {
+            label: folder.label,
+            value: folder.id,
+          };
+        }),
+      };
+    },
+  });
+}
 
 async function getFoldersRecursively(
   auth: OAuth2PropertyValue,

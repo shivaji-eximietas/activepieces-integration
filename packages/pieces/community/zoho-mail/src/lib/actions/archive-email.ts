@@ -7,6 +7,7 @@ import { accountId, folderId, messageId } from '../common/props';
 export const archiveEmailAction = createAction({
 	auth: zohoMailAuth,
 	name: 'archive_email',
+	classification: 'DESTRUCTIVE',
 	displayName: 'Archive Email',
 	description: 'Archives an email.',
 	audience: 'both',
@@ -19,8 +20,8 @@ export const archiveEmailAction = createAction({
 		accountId: accountId({ displayName: 'Account', required: true }),
 		folderId: folderId({ displayName: 'Folder', required: true }),
 		messageId: messageId({
-			displayName: 'Message ID',
-			description: 'The ID of the email message to archive.',
+			displayName: 'Email',
+			description: 'Pick from the 50 newest in the folder, or map a message ID.',
 			required: true,
 		}),
 	},

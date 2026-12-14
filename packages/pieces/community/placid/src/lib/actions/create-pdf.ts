@@ -8,12 +8,13 @@ import {
 	passthroughProperty,
 	templateLayersProperty,
 } from '../common/props';
-import { isNil } from '@activepieces/shared';
+import { isNil } from '@activepieces/pieces-framework';
 import { PlacidCreatePdfRequest } from '../common';
 
 export const createPdf = createAction({
 	auth: placidAuth,
 	name: 'create_pdf',
+	classification: 'WRITE',
 	displayName: 'Create PDF',
 	description: 'Generates a PDF document from a specified template.',
 	audience: 'both',

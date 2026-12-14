@@ -4,11 +4,12 @@ import {
 } from '@activepieces/pieces-framework';
 import { ContentfulAuth, PropertyKeys, makeClient } from '../../common';
 import { ContentfulProperty } from '../../properties';
-import { z } from 'zod';
+import * as z from 'zod/mini'
 import { propsValidation } from '@activepieces/pieces-common';
 
 export const ContentfulSearchRecordsAction = createAction({
   name: 'contentful_record_search',
+  classification: 'SEARCH',
   auth: ContentfulAuth,
   displayName: 'Search Records',
   description: 'Searches for records of a given Content Model',
@@ -47,7 +48,7 @@ export const ContentfulSearchRecordsAction = createAction({
   },
   async run({ auth, propsValue }) {
     await propsValidation.validateZod(propsValue, {
-      [PropertyKeys.QUERY_INCLUDE]: z.number().min(1),
+      [PropertyKeys.QUERY_INCLUDE]: z.number().check(z.minimum(1)),
     });
 
     const { client } = makeClient(auth);

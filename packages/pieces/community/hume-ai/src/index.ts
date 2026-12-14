@@ -7,12 +7,12 @@ import { deleteVoice } from './lib/actions/delete-voice';
 import { analyzeEmotionsFromUrl } from './lib/actions/analyze-emotions-from-url';
 import { getEmotionResults } from './lib/actions/get-emotion-results';
 import { newVoiceTrigger } from './lib/triggers/new-voice';
-import { PieceCategory } from '@activepieces/shared';
+import { PieceCategory } from '@activepieces/pieces-framework';
 
 export const humeAi = createPiece({
   displayName: 'Hume AI',
   auth: humeAiAuth,
-  minimumSupportedRelease: '0.36.1',
+  minimumSupportedRelease: '0.88.2',
   logoUrl: 'https://cdn.activepieces.com/pieces/hume-ai.png',
   authors: ['onyedikachi-david'],
   categories: [PieceCategory.ARTIFICIAL_INTELLIGENCE],

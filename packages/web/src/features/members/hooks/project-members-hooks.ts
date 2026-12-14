@@ -1,8 +1,5 @@
-import {
-  ProjectMemberWithUser,
-  ApFlagId,
-  assertNotNullOrUndefined,
-} from '@activepieces/shared';
+import { assertNotNullOrUndefined } from '@activepieces/core-utils';
+import { ProjectMemberWithUser, ApFlagId } from '@activepieces/shared';
 import { useMutation, useQuery } from '@tanstack/react-query';
 
 import { flagsHooks } from '@/hooks/flags-hooks';
@@ -33,6 +30,7 @@ export const projectMembersHooks = {
     return {
       projectMembers: query.data,
       isLoading: query.isLoading,
+      isError: query.isError,
       refetch: query.refetch,
     };
   },
@@ -44,7 +42,7 @@ export const projectMembersMutations = {
     onError,
   }: {
     onSuccess: (variables: { memberId: string; role: string }) => void;
-    onError: () => void;
+    onError: (error: Error) => void;
   }) => {
     return useMutation({
       mutationFn: ({ memberId, role }: { memberId: string; role: string }) =>

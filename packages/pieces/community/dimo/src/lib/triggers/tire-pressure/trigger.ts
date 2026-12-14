@@ -1,7 +1,7 @@
 import { createTrigger, TriggerStrategy, Property } from '@activepieces/pieces-framework';
 import { HttpError } from '@activepieces/pieces-common';
 import { dimoAuth } from '../../auth';
-import { WebhookHandshakeStrategy } from '@activepieces/shared';
+import { WebhookHandshakeStrategy } from '@activepieces/pieces-framework';
 import { DimoClient, getTirePressurePositionLabel, getNumberExpression } from '../../common/helpers';
 import {
 	CreateWebhookParams,
@@ -16,6 +16,7 @@ const TRIGGER_KEY = 'dimo-tire-pressure-trigger';
 export const tirePressureTrigger = createTrigger({
 	auth: dimoAuth,
 	name: 'tire-pressure-trigger',
+	classification: 'READ',
 	displayName: 'Tire Pressure Trigger',
 	description: 'Triggers when vehicle tire pressure meets the specified condition.',
 	aiMetadata: {

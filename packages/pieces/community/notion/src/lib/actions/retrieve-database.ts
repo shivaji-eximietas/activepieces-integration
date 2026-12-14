@@ -7,14 +7,15 @@ import {
   NotionDatabase,
   NotionDatabaseProperty,
 } from '../common/types';
+import { retrieveDatabaseActionOutputSchema } from '../output-schemas';
 
 export const retrieveDatabase = createAction({
   auth: notionAuth,
   name: 'retrieve_database',
+  classification: 'READ',
   displayName: 'Retrieve Database Structure',
-  description:
-    'Get detailed information about a Notion database including all its properties, field types, and configuration. Perfect for building dynamic forms, validation rules, or understanding database schemas.',
-  audience: 'both',
+  description: "Get a database's properties, field types and options.",
+  audience: 'human',
   aiMetadata: {
     description:
       'Retrieves a Notion database schema: its properties, field types, and select/status/relation options. Use when an agent needs to discover what fields exist and their valid values before creating, updating, or filtering items in that database; requires the database_id. Idempotent read-only lookup.',
@@ -23,6 +24,7 @@ export const retrieveDatabase = createAction({
   props: {
     database_id: notionCommon.database_id,
   },
+  outputSchema: retrieveDatabaseActionOutputSchema,
   async run(context) {
     const { database_id } = context.propsValue;
 

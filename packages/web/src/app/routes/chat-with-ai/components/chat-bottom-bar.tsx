@@ -1,6 +1,11 @@
+import { isNil } from '@activepieces/core-utils';
+import { AgentPageContext } from '@activepieces/shared';
 import { t } from 'i18next';
-import { motion } from 'motion/react';
+import { CircleSlash } from 'lucide-react';
+import { ReactNode, useEffect, useRef, useState } from 'react';
 
+import { NoteStrip } from '@/features/chat/components/note-strip';
+import { chatDom } from '@/features/chat/lib/chat-dom';
 import { chatStoreSelectors } from '@/features/chat/lib/chat-store';
 import { useChatStoreContext } from '@/features/chat/lib/chat-store-context';
 import { MultiQuestion } from '@/features/chat/lib/chat-store-types';
@@ -9,21 +14,24 @@ import {
   ChatUIMessage,
   chatPartUtils,
 } from '@/features/chat/lib/chat-types';
+import { followHold } from '@/features/chat/lib/follow/follow-hold';
+import { useChatPanel } from '@/features/workspace/lib/chat-panel-open';
 
+import { adminChangeFormat } from '../lib/admin-change-format';
 import {
-  ConnectionPickerData,
+  isConnectionPickerData,
   ProjectPickerData,
 } from '../lib/message-parsers';
+import { skippedLabelOf } from '../lib/skipped-label';
 
 import { ActionPreviewCard } from './action-preview-card';
-import { ChatInput } from './chat-input';
-import { ChatModelSelector } from './chat-model-selector';
+import { ChatCardSkeleton } from './chat-card-primitives';
+import { ChatInput, ComposerHandle, ComposerNote } from './chat-input';
 import { ConnectionPickerCard } from './connection-picker-card';
-import {
-  ConnectionRequiredData,
-  ConnectionsRequiredCard,
-} from './connections-required-card';
-import { MultiQuestionForm } from './multi-question-form';
+import { FollowFinishedNote } from './follow-finished-note';
+import { FollowOfferRow } from './follow-offer-row';
+import { McpReconnectCard, McpReconnectData } from './mcp-reconnect-card';
+import { MultiQuestionForm, QuestionFormHandle } from './multi-question-form';
 import { ProjectPickerCard } from './project-picker-card';
 
 export function ChatBottomBar({
@@ -31,12 +39,27 @@ export function ChatBottomBar({
   onSend,
   onStop,
   onInputChange,
-  selectedModel,
-  onModelChange,
+  modelPicker,
+  sendBlockedReason,
+  blockedNote,
   lastAssistantMessage,
   lastMessageId,
   placeholder,
+  banner,
+  recede,
+  composerRef,
+  chatSession,
+  autoFocus,
+  replyStopped,
 }: ChatBottomBarProps) {
+  const [composerEngaged, setComposerEngaged] = useState(false);
+  const [skipped, setSkipped] = useState<{ label: string } | null>(null);
+  useEffect(() => {
+    if (isNil(skipped)) return;
+    const timer = setTimeout(() => setSkipped(null), SKIPPED_VISIBLE_MS);
+    return () => clearTimeout(timer);
+  }, [skipped]);
+  const sendBlocked = !isNil(sendBlockedReason);
   const pendingActionPreview = useChatStoreContext((s) =>
     chatStoreSelectors.pendingActionPreview({
       state: s,
@@ -59,70 +82,160 @@ export function ChatBottomBar({
   const approveGate = useChatStoreContext((s) => s.approveGate);
   const rejectGate = useChatStoreContext((s) => s.rejectGate);
   const dismissForm = useChatStoreContext((s) => s.dismissForm);
+  const questionForm = useRef<QuestionFormHandle>(null);
+  const dismissLastForm = () => {
+    if (lastMessageId) dismissForm(lastMessageId);
+  };
+
+  let activeCard: ReactNode = null;
+  let skip: { label: string; run: () => void; blocked: boolean } | null = null;
 
   if (pendingActionPreview) {
-    return (
+    const toolCallId = pendingActionPreview.toolCallId;
+    skip = {
+      label: pendingActionPreview.adminChange
+        ? adminChangeFormat.skipped(pendingActionPreview.adminChange)
+        : t('Skipped running {name}', {
+            name: pendingActionPreview.actionDisplayName,
+          }),
+      run: () => rejectGate(toolCallId, { restoreOnFailure: false }),
+      blocked: false,
+    };
+    activeCard = (
       <ActionPreviewCard
-        key={pendingActionPreview.toolCallId}
+        key={toolCallId}
         preview={pendingActionPreview}
-        onRun={() => approveGate(pendingActionPreview.toolCallId)}
-        onCancel={() => rejectGate(pendingActionPreview.toolCallId)}
+        onRun={() => approveGate(toolCallId)}
+        onCancel={() => rejectGate(toolCallId)}
       />
     );
-  }
-
-  // Display tool card (connection picker, questions, etc.) from tool state
-  if (activeDisplayTool) {
+  } else if (activeDisplayTool) {
     const toolCallId = chatPartUtils.getToolCallId(activeDisplayTool);
-    return (
+    skip = {
+      label: skippedLabelOf(activeDisplayTool),
+      run: () => rejectGate(toolCallId),
+      blocked: false,
+    };
+    activeCard = (
       <BlockingDisplayCard
         toolPart={activeDisplayTool}
         toolCallId={toolCallId}
         activeQuestions={activeQuestions}
-        approveGate={approveGate}
-        rejectGate={rejectGate}
+        questionForm={questionForm}
+        onResolve={(payload) => approveGate(toolCallId, payload)}
+        onSkip={skipCard}
       />
     );
-  }
-
-  // Questions from history (tool already completed but not dismissed)
-  if (hasActiveForm && !isStreaming) {
-    return (
+  } else if (hasActiveForm && !isStreaming) {
+    skip = {
+      label: t('Skipped the questions'),
+      run: () => {
+        dismissLastForm();
+        onSend(t('Skip these questions')).catch(() => undefined);
+      },
+      blocked: sendBlocked,
+    };
+    activeCard = (
       <MultiQuestionForm
         key={lastMessageId}
+        ref={questionForm}
         questions={activeQuestions}
+        blockedReason={sendBlockedReason}
         onSubmit={(text) => {
-          if (lastMessageId) dismissForm(lastMessageId);
-          void onSend(text);
+          dismissLastForm();
+          onSend(text).catch(() => undefined);
         }}
-        onDismiss={() => {
-          if (lastMessageId) dismissForm(lastMessageId);
-          void onSend(t('Skip these questions'));
-        }}
+        onDismiss={skipCard}
       />
     );
   }
 
+  function skipCard() {
+    if (isNil(skip) || skip.blocked) return;
+    skip.run();
+    setSkipped({ label: skip.label });
+    rootRef.current?.querySelector('textarea')?.focus();
+  }
+
+  const handleSend = (
+    text: string,
+    files?: File[],
+    options?: { pageContext?: AgentPageContext | null },
+  ) => {
+    if (!files?.length && questionForm.current?.answerWith(text)) {
+      return Promise.resolve(true);
+    }
+    const sent = onSend(text, files, options);
+    if (skip && !skip.blocked) {
+      if (activeDisplayTool || pendingActionPreview) {
+        skip.run();
+        setSkipped({ label: skip.label });
+      } else dismissLastForm();
+    }
+    return sent;
+  };
+
+  const minimal = recede === true && !activeCard && !composerEngaged;
+  const needsYou = activeCard !== null;
+  const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!chatDom.inChat(rootRef.current)) return;
+    useChatPanel.getState().setGateOpen(needsYou);
+    return () => useChatPanel.getState().setGateOpen(false);
+  }, [needsYou]);
+
+  const [inPanel, setInPanel] = useState(false);
+  useEffect(() => {
+    setInPanel(chatDom.inChat(rootRef.current));
+  }, []);
+
+  const [hasDraft, setHasDraft] = useState(false);
+  const handleInputChange = (hasInput: boolean) => {
+    setHasDraft(hasInput);
+    onInputChange?.(hasInput);
+  };
+  const drafting = hasDraft && composerEngaged;
+  useEffect(() => {
+    if (!chatDom.inChat(rootRef.current)) return;
+    followHold.report({ drafting });
+    return () => followHold.report({ drafting: false });
+  }, [drafting]);
+
+  const note =
+    !isNil(skipped) && !activeCard ? (
+      <NoteStrip key="skipped" icon={CircleSlash}>
+        {skipped.label}
+      </NoteStrip>
+    ) : null;
+
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.2 }}
-    >
+    <div ref={rootRef} className="relative flex flex-col gap-2">
+      {activeCard ?? <FollowFinishedNote />}
+      {inPanel && <FollowOfferRow />}
       <ChatInput
-        isStreaming={isStreaming}
-        onSend={onSend}
+        isStreaming={activeCard ? false : isStreaming}
+        replying={isStreaming}
+        replyStopped={replyStopped}
+        holdQueued={activeCard !== null}
+        onSend={handleSend}
         onStop={onStop}
-        onInputChange={onInputChange}
-        placeholder={placeholder ?? t('Reply...')}
-        rightActions={
-          <ChatModelSelector
-            selectedModel={selectedModel}
-            onModelChange={onModelChange}
-          />
+        onInputChange={handleInputChange}
+        minimal={minimal}
+        minimalUntilFocus={recede === true && !activeCard}
+        onFocusChange={setComposerEngaged}
+        placeholder={
+          activeCard ? t('Or type a reply…') : placeholder ?? t('Reply...')
         }
+        leftActions={modelPicker}
+        sendBlockedReason={sendBlockedReason}
+        blockedNote={blockedNote}
+        note={note}
+        banner={banner}
+        ref={composerRef}
+        chatSession={chatSession}
+        autoFocus={autoFocus}
       />
-    </motion.div>
+    </div>
   );
 }
 
@@ -130,47 +243,59 @@ function BlockingDisplayCard({
   toolPart,
   toolCallId,
   activeQuestions,
-  approveGate,
-  rejectGate,
+  questionForm,
+  onResolve,
+  onSkip,
 }: {
   toolPart: AnyToolPart;
   toolCallId: string;
   activeQuestions: MultiQuestion[];
-  approveGate: (gateId: string, payload?: Record<string, unknown>) => void;
-  rejectGate: (gateId: string) => void;
+  questionForm: React.Ref<QuestionFormHandle>;
+  onResolve: (payload?: Record<string, unknown>) => void;
+  onSkip: () => void;
 }) {
   const toolName = chatPartUtils.getToolPartName(toolPart);
   const data = toolPart.input as Record<string, unknown>;
+
+  if (toolPart.state === 'input-streaming') {
+    return <ChatCardSkeleton />;
+  }
 
   switch (toolName) {
     case 'ap_show_questions':
       return (
         <MultiQuestionForm
           key={toolCallId}
+          ref={questionForm}
           questions={activeQuestions}
-          onSubmit={(text) => approveGate(toolCallId, { answers: text })}
-          onDismiss={() => rejectGate(toolCallId)}
+          onSubmit={(text) => onResolve({ answers: text })}
+          onDismiss={onSkip}
         />
       );
     case 'ap_show_connection_required':
-      return (
-        <ConnectionsRequiredCard
-          connections={[data as unknown as ConnectionRequiredData]}
-          onResolve={(payload) => approveGate(toolCallId, payload)}
-        />
-      );
     case 'ap_show_connection_picker':
+      if (!isConnectionPickerData(data)) return null;
       return (
         <ConnectionPickerCard
-          picker={data as unknown as ConnectionPickerData}
-          onResolve={(payload) => approveGate(toolCallId, payload)}
+          picker={data}
+          onResolve={onResolve}
+          onDismiss={onSkip}
+        />
+      );
+    case 'ap_show_mcp_reconnect':
+      return (
+        <McpReconnectCard
+          reconnect={data as unknown as McpReconnectData}
+          onResolve={onResolve}
+          onDismiss={onSkip}
         />
       );
     case 'ap_show_project_picker':
       return (
         <ProjectPickerCard
           picker={data as unknown as ProjectPickerData}
-          onResolve={(payload) => approveGate(toolCallId, payload)}
+          onResolve={onResolve}
+          onDismiss={onSkip}
         />
       );
     default:
@@ -180,12 +305,25 @@ function BlockingDisplayCard({
 
 type ChatBottomBarProps = {
   isStreaming: boolean;
-  onSend: (text: string, files?: File[]) => void;
+  onSend: (
+    text: string,
+    files?: File[],
+    options?: { pageContext?: AgentPageContext | null },
+  ) => Promise<boolean>;
   onStop: () => void;
   onInputChange?: (hasInput: boolean) => void;
-  selectedModel: string | null;
-  onModelChange: (modelId: string) => void;
+  modelPicker?: ReactNode;
+  sendBlockedReason?: string;
+  blockedNote?: ComposerNote | null;
   lastAssistantMessage: ChatUIMessage | undefined;
   lastMessageId: string | undefined;
   placeholder?: string;
+  banner?: ReactNode;
+  recede?: boolean;
+  composerRef?: React.Ref<ComposerHandle>;
+  chatSession?: number;
+  autoFocus?: boolean;
+  replyStopped?: boolean;
 };
+
+const SKIPPED_VISIBLE_MS = 2500;

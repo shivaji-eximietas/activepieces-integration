@@ -2,7 +2,7 @@ import { createAction, Property } from '@activepieces/pieces-framework';
 import { HttpMethod, propsValidation } from '@activepieces/pieces-common';
 import { edenAiApiCall } from '../common/client';
 import { createStaticDropdown } from '../common/providers';
-import { z } from 'zod';
+import * as z from 'zod/mini'
 import { edenAiAuth } from '../..';
 
 const SPELL_CHECK_PROVIDERS = [
@@ -11,7 +11,7 @@ const SPELL_CHECK_PROVIDERS = [
   { label: 'ProWritingAid', value: 'prowritingaid' },
   { label: 'Cohere', value: 'cohere' },
   { label: 'Sapling', value: 'sapling' },
-  { label: 'XAI Grok', value: 'xai' },
+  { label: 'xAI', value: 'xai' },
 ];
 
 const SPELL_CHECK_LANGUAGES = [
@@ -164,66 +164,74 @@ function normalizeSpellCheckResponse(provider: string, response: any) {
 
 export const spellCheckAction = createAction({
   name: 'spell_check',
+  classification: 'READ',
   auth: edenAiAuth,
-  displayName: 'Spell Check',
-  description: 'Identify and correct spelling or grammar errors using Eden AI. Supports multiple providers, languages, and models.',
+  displayName: 'Check Spelling',
+  description: 'Find spelling and grammar mistakes and suggest fixes.',
   audience: 'both',
   aiMetadata: {
     description:
       'Spell- and grammar-check a text via Eden AI, routed to a chosen provider, returning detected errors with their offsets and suggested corrections. Use it to find and propose fixes for spelling/grammar issues in a passage. Requires a provider and the text; language defaults to auto-detection. Read-only analysis with no side effect, so it is safe to repeat.',
     idempotent: true,
   },
+  propertyGroups: [
+    { key: 'content', display: 'section', label: 'Content', icon: 'text', props: ['text', 'language'] },
+    { key: 'ai_model', display: 'section', label: 'AI Provider', icon: 'code', props: ['provider', 'model'] },
+  ],
   props: {
     provider: Property.Dropdown({
       auth: edenAiAuth,
       displayName: 'Provider',
-      description: 'The AI provider to use for spell checking and grammar correction.',
+      description: 'The AI service that runs this step.',
       required: true,
       refreshers: [],
       options: createStaticDropdown(SPELL_CHECK_PROVIDERS),
     }),
     text: Property.LongText({
-      displayName: 'Text to Check',
-      description: 'The text to check for spelling or grammar errors.',
+      displayName: 'Text',
+      description: 'The text to check.',
       required: true,
     }),
     language: Property.Dropdown({
       auth: edenAiAuth,
-      displayName: 'Text Language',
-      description: 'The language of the input text. Choose "Auto Detection" if unsure.',
+      displayName: 'Language',
+      description: 'Language of the text. Leave on Auto Detection if unsure.',
       required: false,
       refreshers: [],
       options: createStaticDropdown(SPELL_CHECK_LANGUAGES),
       defaultValue: 'auto-detect',
     }),
     model: Property.ShortText({
-      displayName: 'Specific Model',
-      description: 'Specific model to use (e.g., gpt-4o, gpt-4, grok-2-latest, command). Leave empty for default.',
+      displayName: 'Model',
+      description: "Leave empty to use the provider's default model.",
+      placeholder: 'gpt-4o',
       required: false,
     }),
     fallback_providers: Property.MultiSelectDropdown({
       auth: edenAiAuth,
       displayName: 'Fallback Providers',
-      description: 'Alternative providers to try if the main provider fails (up to 5).',
+      description: 'Tried in order if the main provider fails. Up to 5.',
       required: false,
+      advanced: true,
       refreshers: [],
       options: createStaticDropdown(SPELL_CHECK_PROVIDERS),
     }),
     show_original_response: Property.Checkbox({
       displayName: 'Include Original Response',
-      description: 'Include the raw provider response in the output for debugging.',
+      description: "Adds the provider's unprocessed response to the output.",
       required: false,
+      advanced: true,
       defaultValue: false,
     }),
   },
   async run({ auth, propsValue }) {
     await propsValidation.validateZod(propsValue, {
-      provider: z.string().min(1, 'Provider is required'),
-      text: z.string().min(1, 'Text is required'),
-      language: z.string().nullish(),
-      model: z.string().nullish(),
-      fallback_providers: z.array(z.string()).max(5).nullish(),
-      show_original_response: z.boolean().nullish(),
+      provider: z.string().check(z.minLength(1, 'Provider is required')),
+      text: z.string().check(z.minLength(1, 'Text is required')),
+      language: z.nullish(z.string()),
+      model: z.nullish(z.string()),
+      fallback_providers: z.nullish(z.array(z.string()).check(z.maxLength(5))),
+      show_original_response: z.nullish(z.boolean()),
     });
 
     const { 

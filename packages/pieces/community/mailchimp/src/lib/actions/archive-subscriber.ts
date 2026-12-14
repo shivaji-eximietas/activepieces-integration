@@ -1,5 +1,7 @@
+import { mailchimpOutputSchemas } from '../common/output-schemas';
 import { createAction, Property } from '@activepieces/pieces-framework';
-import { getAccessTokenOrThrow } from '@activepieces/pieces-common';
+import { getAccessTokenOrThrow, HttpMethod } from '@activepieces/pieces-common';
+import { mailchimpApi } from '../common/client';
 import { mailchimpCommon } from '../common';
 import { mailchimpAuth } from '../..';
 import mailchimp from '@mailchimp/mailchimp_marketing';
@@ -9,15 +11,27 @@ import crypto from 'crypto';
 export const archiveSubscriber = createAction({
   auth: mailchimpAuth,
   name: 'archive_subscriber',
+  classification: 'DESTRUCTIVE',
   displayName: 'Archive Subscriber',
   description: 'Archive an existing audience member',
   audience: 'both',
   aiMetadata: { description: 'Archives a member from an audience (list); the identifier accepts an MD5 hash of the lowercase email, the raw email (auto-hashed), or a contact_id. Use to remove a contact from active sending while preserving their record. Idempotent: archiving an already-archived or absent member converges to the same state.', idempotent: true },
+  outputSchema: mailchimpOutputSchemas['archiveSubscriber'],
+  propertyGroups: [
+    {
+      key: 'subscriber',
+      display: 'section',
+      label: 'Subscriber to Archive',
+      icon: 'trash',
+      props: ['list_id', 'subscriber_hash'],
+    },
+  ],
   props: {
     list_id: mailchimpCommon.mailChimpListIdDropdown,
     subscriber_hash: Property.ShortText({
-      displayName: 'Subscriber Hash or Email',
-      description: 'MD5 hash of the lowercase email address, email address, or contact_id',
+      displayName: 'Email or Subscriber Hash',
+      description: 'Email address, or the MD5 hash of the lowercase email.',
+      placeholder: 'jane@example.com',
       required: true,
     }),
   },
@@ -43,6 +57,7 @@ export const archiveSubscriber = createAction({
 
       return {
         success: true,
+        already_archived: false,
         message: 'Subscriber archived successfully',
         list_id: context.propsValue.list_id,
         subscriber_hash: subscriberHash,
@@ -58,7 +73,18 @@ export const archiveSubscriber = createAction({
         };
       }
       
-      throw new Error(`Failed to archive subscriber: ${error.message || JSON.stringify(error)}`);
+      if (error.status === 405) {
+        const identifier = context.propsValue.subscriber_hash;
+        return {
+          success: true,
+          already_archived: true,
+          message: 'Subscriber was already archived',
+          list_id: context.propsValue.list_id,
+          subscriber_hash: identifier.includes('@') ? mailchimpCommon.getMD5EmailHash(identifier) : identifier,
+          archived_at: null,
+        };
+      }
+      throw mailchimpApi.toMailchimpError({ error, operation: 'archive subscriber', method: HttpMethod.DELETE });
     }
   },
 });

@@ -1,3 +1,4 @@
+import { isNil, stringifyNullOrUndefined } from '@activepieces/core-utils';
 import {
   FlowAction,
   FlowActionType,
@@ -6,11 +7,11 @@ import {
   flowOperations,
   flowStructureUtil,
   FlowVersion,
-  isNil,
   LoopStepOutput,
   SampleDataFileType,
+  StepOutput,
   StepRunResponse,
-  stringifyNullOrUndefined,
+  TestStepProgressEvent,
   WebsocketClientEvent,
 } from '@activepieces/shared';
 import { Socket } from 'socket.io-client';
@@ -33,7 +34,13 @@ export type RunState = {
   setRun: (run: FlowRun, flowVersion: FlowVersion) => void;
   clearRun: (userHasPermissionToEditFlow: boolean) => void;
   loopsIndexes: Record<string, number>;
-  setLoopIndex: (stepName: string, index: number) => void;
+  setLoopIndex: (params: {
+    stepName: string;
+    index: number;
+    steps: Record<string, StepOutput>;
+  }) => void;
+  batchesIndexes: Record<string, number>;
+  setBatchIndex: (params: { stepName: string; index: number }) => void;
   selectFailedStep: () => void;
   addActionTestListener: ({
     runId,
@@ -52,6 +59,8 @@ export type RunState = {
   getConsoleLogs: (stepName: string) => string | null;
   consoleLogs: Record<string, string | null>;
   removeAllStepTestsListeners: () => void;
+  startTestRunSubscription: () => AbortSignal;
+  abortTestRunSubscription: () => void;
   isStepBeingTested: (stepName: string) => boolean;
   /**Used to revert the sample data locally when the test is cancelled */
   revertSampleDataLocallyCallbacks: Record<string, (() => void) | undefined>;
@@ -63,7 +72,7 @@ type RunStateInitialState = {
   socket: Socket;
 };
 type StepTestListener = {
-  onProgress: (response: StepRunResponse) => void;
+  onProgress: (response: TestStepProgressEvent) => void;
   onFinish: (response: StepRunResponse) => void;
   error: (error: any) => void;
 };
@@ -72,9 +81,36 @@ export const createRunState = (
   get: StoreApi<BuilderState>['getState'],
   set: StoreApi<BuilderState>['setState'],
 ): RunState => {
+  let testRunAbortController: AbortController | null = null;
   return {
     revertSampleDataLocallyCallbacks: {},
     run: initialState.run,
+    batchesIndexes: {},
+    setBatchIndex: ({ stepName, index }) =>
+      set((state) => {
+        if (state.batchesIndexes[stepName] === index) {
+          return state;
+        }
+        const loopNamesInBatch = flowStructureUtil
+          .getAllChildSteps(
+            flowStructureUtil.getStepOrThrow(
+              stepName,
+              state.flowVersion.trigger,
+            ),
+          )
+          .filter((step) => step.type === FlowActionType.LOOP_ON_ITEMS)
+          .map((step) => step.name);
+        return {
+          batchesIndexes: { ...state.batchesIndexes, [stepName]: index },
+          loopsIndexes: Object.fromEntries(
+            Object.entries(state.loopsIndexes).filter(
+              ([loopName]) => !loopNamesInBatch.includes(loopName),
+            ),
+          ),
+          userManuallySelectedStepDuringRun:
+            state.userManuallySelectedStepDuringRun || !isNil(state.run),
+        };
+      }),
     loopsIndexes:
       initialState.run && initialState.run.steps
         ? flowRunUtils.pinLoopsToIterationsWithFailedStep(initialState.run, {})
@@ -93,6 +129,7 @@ export const createRunState = (
         );
         return {
           loopsIndexes,
+          batchesIndexes: isNewRun ? {} : state.batchesIndexes,
           run,
           flowVersion,
           readonly: true,
@@ -120,11 +157,12 @@ export const createRunState = (
         run: null,
         readonly: !userHasPermissionToEditFlow,
         loopsIndexes: {},
+        batchesIndexes: {},
         selectedBranchIndex: null,
         userManuallySelectedStepDuringRun: false,
         isStepDataPanelOpen: false,
       }),
-    setLoopIndex: (stepName: string, index: number) => {
+    setLoopIndex: ({ stepName, index, steps }) => {
       set((state) => {
         const parentLoop = flowStructureUtil.getStepOrThrow(
           stepName,
@@ -148,7 +186,7 @@ export const createRunState = (
           const childLoopOutput = flowRunUtils.extractStepOutput(
             childLoop.name,
             loopsIndexes,
-            state.run?.steps ?? {},
+            steps,
           ) as LoopStepOutput | undefined;
 
           if (isNil(childLoopOutput) || isNil(childLoopOutput.output)) {
@@ -234,14 +272,23 @@ export const createRunState = (
       };
       socket.on(WebsocketClientEvent.TEST_STEP_FINISHED, handleStepFinished);
       socket.on('error', handleError);
-      const handleOnProgress = (response: StepRunResponse) => {
-        if (response.runId === runId && response.output) {
-          get().setSampleDataLocally({
-            stepName: stepName,
-            type: 'output',
-            value: response.output,
-          });
+      // Each update carries the whole output, so one that arrives late must not undo a newer one.
+      let lastSequence = 0;
+      const handleOnProgress = (response: TestStepProgressEvent) => {
+        const sequence = response.sequence ?? 0;
+        if (
+          response.runId !== runId ||
+          !response.output ||
+          sequence < lastSequence
+        ) {
+          return;
         }
+        lastSequence = sequence;
+        get().setSampleDataLocally({
+          stepName: stepName,
+          type: 'output',
+          value: response.output,
+        });
       };
       socket.on(WebsocketClientEvent.TEST_STEP_PROGRESS, handleOnProgress);
       set((state) => ({
@@ -363,6 +410,15 @@ export const createRunState = (
       Object.keys(stepTestListeners).forEach((stepName) => {
         get().removeStepTestListener(stepName);
       });
+    },
+    startTestRunSubscription: () => {
+      testRunAbortController?.abort();
+      testRunAbortController = new AbortController();
+      return testRunAbortController.signal;
+    },
+    abortTestRunSubscription: () => {
+      testRunAbortController?.abort();
+      testRunAbortController = null;
     },
     isStepBeingTested: (stepName: string) => {
       return !isNil(get().stepTestListeners[stepName]);

@@ -1,4 +1,5 @@
-import { createTrigger, TriggerStrategy, Property } from '@activepieces/pieces-framework';
+import { mailchimpOutputSchemas } from '../common/output-schemas';
+import { createTrigger, TriggerStrategy } from '@activepieces/pieces-framework';
 import { getAccessTokenOrThrow } from '@activepieces/pieces-common';
 import { mailchimpCommon } from '../common';
 import { mailchimpAuth } from '../..';
@@ -105,8 +106,9 @@ const assessMarketingPotential = (data: any): string => {
 export const mailChimpNewCustomerTrigger = createTrigger({
   auth: mailchimpAuth,
   name: 'new_customer',
+  classification: 'READ',
   displayName: 'New Customer',
-  description: 'Fires when a new customer is added to a connected store',
+  description: 'Fires when a new customer is added to this audience',
   aiMetadata: {
     description: 'Fires when a new e-commerce customer is added to a connected Mailchimp store. The event carries the customer id, email, name, and store/order context.',
   },
@@ -114,6 +116,11 @@ export const mailChimpNewCustomerTrigger = createTrigger({
   props: {
     list_id: mailchimpCommon.mailChimpListIdDropdown,
   },
+  handshakeConfiguration: mailchimpCommon.handshakeConfiguration,
+  async onHandshake(context) {
+    return mailchimpCommon.respondToHandshake({ payload: context.payload });
+  },
+  outputSchema: mailchimpOutputSchemas['triggerCustomer'],
   sampleData: {
     type: 'customer',
     fired_at: '2024-01-15T10:30:00Z',
@@ -156,7 +163,7 @@ export const mailChimpNewCustomerTrigger = createTrigger({
         server,
         listId: context.propsValue.list_id as string,
         token: accessToken,
-        webhookUrl: context.webhookUrl!,
+        webhookUrl: mailchimpCommon.withHandshakeMarker(context.webhookUrl),
         events: { 
           customer: true,
         },

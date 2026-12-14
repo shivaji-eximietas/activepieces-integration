@@ -4,11 +4,12 @@ import { airtopAuth } from '../common/auth';
 import { airtopApiCall, extractApiData, AirtopSession } from '../common/client';
 import { fileId } from '../common/props';
 import { propsValidation } from '@activepieces/pieces-common';
-import { z } from 'zod';
+import * as z from 'zod/mini'
 
 export const uploadFileToSessionAction = createAction({
 	auth: airtopAuth,
 	name: 'upload-file-to-session',
+	classification: 'WRITE',
 	displayName: 'Upload File to Sessions',
 	description: 'Push an existing file to one or more sessions, making it available for use in file inputs or downloads.',
 	audience: 'both',
@@ -81,7 +82,7 @@ export const uploadFileToSessionAction = createAction({
 
 		if (sessionIds && sessionIds.length > 0) {
 			await propsValidation.validateZod({ sessionIds }, {
-				sessionIds: z.array(z.string().min(1, 'Session ID cannot be empty')).min(1, 'At least one session ID is required when providing session IDs'),
+				sessionIds: z.array(z.string().check(z.minLength(1, 'Session ID cannot be empty'))).check(z.minLength(1, 'At least one session ID is required when providing session IDs')),
 			});
 		}
 

@@ -11,7 +11,10 @@
 .vscode
 builds
 deploy
+dev
 Dockerfile
 dist
-docs
+**/dist
+docs/*
+!docs/admin-guide
 **/node_modules

@@ -2,22 +2,25 @@ import {
   createTrigger,
   TriggerStrategy,
   FilesService,
+  isNil,
 } from '@activepieces/pieces-framework';
 import { GmailLabel } from '../common/models';
 import { GmailProps } from '../common/props';
 import { gmailAuth, createGoogleClient, GmailAuthValue } from '../auth';
 import {
-  parseStream,
+  parseRawMessage,
   convertAttachment,
   getFirstFiveOrAll,
 } from '../common/data';
-import { google } from 'googleapis';
+import { gmail as googleGmail } from '@googleapis/gmail';
+import { gmailNewEmailReceivedTriggerOutputSchema } from '../output-schemas';
 
 export const gmailNewEmailTrigger = createTrigger({
   auth: gmailAuth,
   name: 'gmail_new_email_received',
+  classification: 'READ',
   displayName: 'New Email',
-  description: 'Triggers when new mail is found in your Gmail inbox',
+  description: 'Triggers when a new email matching the filters arrives.',
   aiMetadata: {
     description:
       'Fires when a new email arrives in the connected Gmail account, optionally narrowed by sender, recipient, subject, label, or category filters. Each event represents one newly received message with its parsed contents and thread.',
@@ -25,13 +28,17 @@ export const gmailNewEmailTrigger = createTrigger({
   props: {
     subject: GmailProps.subject,
     from: GmailProps.from,
-    to: GmailProps.to,
-    label: GmailProps.label,
-    category: GmailProps.category,
+    to: { ...GmailProps.to, advanced: true },
+    label: GmailProps.label({ required: false }),
+    category: { ...GmailProps.category, advanced: true },
   },
+  outputSchema: gmailNewEmailReceivedTriggerOutputSchema,
   sampleData: {},
   type: TriggerStrategy.POLLING,
   async onEnable(context) {
+    if (context.isRepublish && !isNil(await context.store.get('lastPoll'))) {
+      return;
+    }
     await context.store.put('lastPoll', Date.now());
   },
   async onDisable(context) {
@@ -96,7 +103,7 @@ async function pollRecentMessages({
 > {
   const authClient = await createGoogleClient(auth);
 
-  const gmail = google.gmail({ version: 'v1', auth: authClient });
+  const gmail = googleGmail({ version: 'v1', auth: authClient });
 
   // construct query
   const query = [];
@@ -106,7 +113,6 @@ async function pollRecentMessages({
   if (props.from) query.push(`from:(${props.from})`);
   if (props.to) query.push(`to:(${props.to})`);
   if (props.subject) query.push(`subject:(${props.subject})`);
-  if (props.label) query.push(`label:${props.label.name}`);
   if (props.category) query.push(`category:${props.category}`);
   if (afterUnixSeconds != null && afterUnixSeconds > 0)
     query.push(`after:${afterUnixSeconds}`);
@@ -116,6 +122,7 @@ async function pollRecentMessages({
     userId: 'me',
     q: query.join(' '),
     maxResults,
+    ...(props.label ? { labelIds: [props.label.id] } : {}),
   });
 
   // Reverse to process oldest-first so partial progress doesn't skip messages
@@ -134,16 +141,15 @@ async function pollRecentMessages({
         id: message.threadId!,
       });
 
-      const parsedMailResponse = await parseStream(
-        Buffer.from(rawMailResponse.data.raw as string, 'base64').toString(
-          'utf-8'
-        )
+      const parsedMailResponse = await parseRawMessage(
+        rawMailResponse.data.raw as string
       );
 
       pollingResponse.push({
         epochMilliSeconds: Number(rawMailResponse.data.internalDate),
         data: {
           message: {
+            id: message.id,
             ...parsedMailResponse,
             attachments: await convertAttachment(
               parsedMailResponse.attachments,
@@ -151,7 +157,7 @@ async function pollRecentMessages({
             ),
           },
           thread: {
-            ...threadResponse,
+            data: threadResponse.data,
           },
         },
       });

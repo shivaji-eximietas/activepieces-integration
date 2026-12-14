@@ -1,7 +1,7 @@
 import { createTrigger, TriggerStrategy, Property } from '@activepieces/pieces-framework';
 import { HttpError } from '@activepieces/pieces-common';
 import { dimoAuth } from '../../auth';
-import { WebhookHandshakeStrategy } from '@activepieces/shared';
+import { WebhookHandshakeStrategy } from '@activepieces/pieces-framework';
 import { DimoClient, getBooleanExpression } from '../../common/helpers';
 import {
 	CreateWebhookParams,
@@ -16,6 +16,7 @@ const TRIGGER_KEY = 'dimo-battery-is-charging-trigger';
 export const batteryChargingTrigger = createTrigger({
 	auth: dimoAuth,
 	name: 'battery-is-charging-trigger',
+	classification: 'READ',
 	displayName: 'Battery is Charging Trigger',
 	description: 'Triggers when vehicle battery charging status changes (True/False).',
 	aiMetadata: {

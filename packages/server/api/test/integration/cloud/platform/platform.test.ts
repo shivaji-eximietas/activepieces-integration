@@ -1,22 +1,15 @@
-import { setupTestEnvironment, teardownTestEnvironment } from '../../../helpers/test-setup'
-import { apId, ApEdition, FileCompression, FileLocation, FileType, FilteredPieceBehavior,
-    FlowOperationStatus,
-    FlowStatus,
-    PlanName,
-    PlatformRole,
-    PrincipalType,
-    UpdatePlatformRequestBody,
-    UserIdentityProvider,
-} from '@activepieces/shared'
+import { apId } from '@activepieces/core-utils'
+import { ApEdition, FileCompression, FileLocation, FileType, Flow, FlowOperationStatus, FlowStatus, PlanName, PlatformRole, PrincipalType, UpdatePlatformRequestBody, User, UserIdentityProvider, UserStatus } from '@activepieces/shared'
 import { faker } from '@faker-js/faker'
 import { FastifyInstance } from 'fastify'
 import { StatusCodes } from 'http-status-codes'
 import { databaseConnection } from '../../../../src/app/database/database-connection'
 import { system } from '../../../../src/app/helper/system/system'
 import { systemJobsQueue } from '../../../../src/app/helper/system-jobs/system-job'
-import { db } from '../../../helpers/db'
 import { generateMockToken } from '../../../helpers/auth'
-import { checkIfSolutionExistsInDb, createMockConnection, createMockFile, createMockFlow, createMockFlowRun, createMockFlowVersion, createMockSolutionAndSave, createMockUser, mockAndSaveBasicSetup, mockBasicUser } from '../../../helpers/mocks'
+import { db } from '../../../helpers/db'
+import { checkIfSolutionExistsInDb, createMockApiKey, createMockConnection, createMockFile, createMockFlow, createMockFlowRun, createMockFlowVersion, createMockSolutionAndSave, createMockUser, createMockUserIdentity, mockAndSaveBasicSetup, mockBasicUser } from '../../../helpers/mocks'
+import { setupTestEnvironment, teardownTestEnvironment } from '../../../helpers/test-setup'
 
 let app: FastifyInstance | null = null
 
@@ -42,18 +35,19 @@ async function waitForDeletionJobs(jobIds: string[], timeoutMs = 60000) {
     }
 }
 
-function deletionJobIds(platformId: string, projectIds: string[]) {
-    return [
-        ...projectIds.map((id) => `hard-delete-project-${id}`),
-        `hard-delete-platform-${platformId}`,
-    ]
+function deletionJobIds(platformId: string) {
+    return [`hard-delete-platform-${platformId}`]
 }
 
 beforeAll(async () => {
     app = await setupTestEnvironment()
+    process.env.AP_GOOGLE_CLIENT_ID = 'test-google-client-id'
+    process.env.AP_GOOGLE_CLIENT_SECRET = 'test-google-client-secret'
 })
 
 afterAll(async () => {
+    delete process.env.AP_GOOGLE_CLIENT_ID
+    delete process.env.AP_GOOGLE_CLIENT_SECRET
     await teardownTestEnvironment()
 })
 describe('Platform API', () => {
@@ -76,8 +70,6 @@ describe('Platform API', () => {
             const requestBody: UpdatePlatformRequestBody = {
                 name: 'updated name',
                 primaryColor: 'updated primary color',
-                filteredPieceNames: ['updated filtered piece names'],
-                filteredPieceBehavior: FilteredPieceBehavior.ALLOWED,
                 enforceAllowedAuthDomains: true,
                 allowedAuthDomains: ['yahoo.com'],
                 cloudAuthEnabled: false,
@@ -110,10 +102,6 @@ describe('Platform API', () => {
             expect(responseBody.emailAuthEnabled).toBe(requestBody.emailAuthEnabled)
             expect(responseBody.name).toBe('updated name')
             expect(responseBody.primaryColor).toBe('updated primary color')
-            expect(responseBody.filteredPieceNames).toStrictEqual([
-                'updated filtered piece names',
-            ])
-            expect(responseBody.filteredPieceBehavior).toBe('ALLOWED')
             expect(responseBody.emailAuthEnabled).toBe(false)
             expect(responseBody.federatedAuthProviders).toStrictEqual({
                 saml: null,
@@ -136,9 +124,9 @@ describe('Platform API', () => {
                 platform: { id: mockPlatform.id },
             })
             const formData = new FormData()
-            formData.append('logoIcon', new Blob([faker.image.urlPlaceholder()], { type: 'image/png' }))
-            formData.append('fullLogo', new Blob([faker.image.urlPlaceholder()], { type: 'image/png' }))
-            formData.append('favIcon', new Blob([faker.image.urlPlaceholder()], { type: 'image/png' }))
+            formData.append('logoIcon', new Blob([faker.image.url()], { type: 'image/png' }))
+            formData.append('fullLogo', new Blob([faker.image.url()], { type: 'image/png' }))
+            formData.append('favIcon', new Blob([faker.image.url()], { type: 'image/png' }))
             formData.append('name', 'updated name')
             // act
             const response = await app?.inject({
@@ -179,17 +167,15 @@ describe('Platform API', () => {
                 platform: { id: mockPlatform.id },
             })
             const formData = new FormData()
-            formData.append('logoIcon', new Blob([faker.image.urlPlaceholder()], { type: 'image/png' }))
-            formData.append('fullLogo', new Blob([faker.image.urlPlaceholder()], { type: 'image/png' }))
-            formData.append('favIcon', new Blob([faker.image.urlPlaceholder()], { type: 'image/png' }))
+            formData.append('logoIcon', new Blob([faker.image.url()], { type: 'image/png' }))
+            formData.append('fullLogo', new Blob([faker.image.url()], { type: 'image/png' }))
+            formData.append('favIcon', new Blob([faker.image.url()], { type: 'image/png' }))
             formData.append('cloudAuthEnabled', 'false')
             formData.append('emailAuthEnabled', 'false')
             formData.append('enforceAllowedAuthDomains', 'true')
-            formData.append('filteredPieceNames', 'piece-1')
             formData.append('allowedAuthDomains', 'example.com')
             formData.append('pinnedPieces', 'pinned-1')
             formData.append('name', 'updated name')
-            formData.append('filteredPieceBehavior', 'ALLOWED')
 
             // act
             const response = await app?.inject({
@@ -208,16 +194,277 @@ describe('Platform API', () => {
             expect(responseBody.cloudAuthEnabled).toBe(false)
             expect(responseBody.emailAuthEnabled).toBe(false)
             expect(responseBody.enforceAllowedAuthDomains).toBe(true)
-            expect(responseBody.filteredPieceNames).toStrictEqual(['piece-1'])
             expect(responseBody.allowedAuthDomains).toStrictEqual(['example.com'])
             expect(responseBody.pinnedPieces).toStrictEqual(['pinned-1'])
             expect(responseBody.name).toBe('updated name')
-            expect(responseBody.filteredPieceBehavior).toBe('ALLOWED')
 
             const baseUrl = 'http://localhost:4200/api/v1/platforms/assets'
             expect(responseBody.logoIconUrl.startsWith(baseUrl)).toBeTruthy()
             expect(responseBody.fullLogoUrl.startsWith(baseUrl)).toBeTruthy()
             expect(responseBody.favIconUrl.startsWith(baseUrl)).toBeTruthy()
+        }),
+
+        it('updates platform theme colors', async () => {
+            // arrange
+            const { mockOwner, mockPlatform } = await mockAndSaveBasicSetup({
+                plan: {
+                    embeddingEnabled: false,
+                },
+                platform: {
+                },
+            })
+            const testToken = await generateMockToken({
+                type: PrincipalType.USER,
+                id: mockOwner.id,
+                platform: { id: mockPlatform.id },
+            })
+            const requestBody: UpdatePlatformRequestBody = {
+                themeColors: {
+                    'blue-link': '#434fef',
+                    danger: '#e82c51',
+                    primary: {
+                        dark: '#ca6716',
+                    },
+                    warn: {
+                        default: '#fa9d52',
+                    },
+                },
+            }
+
+            // act
+            const response = await app?.inject({
+                method: 'POST',
+                url: `/api/v1/platforms/${mockPlatform.id}`,
+                headers: {
+                    authorization: `Bearer ${testToken}`,
+                },
+                body: requestBody,
+            })
+
+            // assert
+            const responseBody = response?.json()
+
+            expect(response?.statusCode).toBe(StatusCodes.OK)
+            expect(responseBody.themeColors).toStrictEqual(requestBody.themeColors)
+        }),
+
+        it('updates and clears theme colors via multipart form data', async () => {
+            // arrange
+            const { mockOwner, mockPlatform } = await mockAndSaveBasicSetup({
+                plan: {
+                    embeddingEnabled: false,
+                },
+                platform: {
+                },
+            })
+            const testToken = await generateMockToken({
+                type: PrincipalType.USER,
+                id: mockOwner.id,
+                platform: { id: mockPlatform.id },
+            })
+            const formData = new FormData()
+            formData.append('name', 'updated name')
+            formData.append('themeColors', JSON.stringify({ danger: '#e82c51' }))
+
+            // act
+            const response = await app?.inject({
+                method: 'POST',
+                url: `/api/v1/platforms/${mockPlatform.id}`,
+                headers: {
+                    authorization: `Bearer ${testToken}`,
+                },
+                body: formData,
+            })
+
+            // assert
+            expect(response?.statusCode).toBe(StatusCodes.OK)
+            expect(response?.json().themeColors).toStrictEqual({ danger: '#e82c51' })
+
+            // act - clear the overrides
+            const clearFormData = new FormData()
+            clearFormData.append('name', 'updated name')
+            clearFormData.append('themeColors', 'null')
+
+            const clearResponse = await app?.inject({
+                method: 'POST',
+                url: `/api/v1/platforms/${mockPlatform.id}`,
+                headers: {
+                    authorization: `Bearer ${testToken}`,
+                },
+                body: clearFormData,
+            })
+
+            // assert
+            expect(clearResponse?.statusCode).toBe(StatusCodes.OK)
+            expect(clearResponse?.json().themeColors).toBeNull()
+        }),
+
+        it('rejects invalid theme colors', async () => {
+            // arrange
+            const { mockOwner, mockPlatform } = await mockAndSaveBasicSetup({
+                plan: {
+                    embeddingEnabled: false,
+                },
+                platform: {
+                },
+            })
+            const testToken = await generateMockToken({
+                type: PrincipalType.USER,
+                id: mockOwner.id,
+                platform: { id: mockPlatform.id },
+            })
+
+            // act
+            const response = await app?.inject({
+                method: 'POST',
+                url: `/api/v1/platforms/${mockPlatform.id}`,
+                headers: {
+                    authorization: `Bearer ${testToken}`,
+                },
+                body: {
+                    themeColors: {
+                        danger: 'red',
+                    },
+                },
+            })
+
+            // assert
+            expect(response?.statusCode).toBe(StatusCodes.BAD_REQUEST)
+        }),
+
+        it('updates and clears piece selector config', async () => {
+            // arrange
+            const { mockOwner, mockPlatform } = await mockAndSaveBasicSetup({
+                plan: {
+                    embeddingEnabled: false,
+                },
+                platform: {
+                },
+            })
+            const testToken = await generateMockToken({
+                type: PrincipalType.USER,
+                id: mockOwner.id,
+                platform: { id: mockPlatform.id },
+            })
+            const pieceSelectorConfig = {
+                tabs: [
+                    { id: 'EXPLORE', kind: 'BUILTIN', builtinTab: 'EXPLORE', hidden: false },
+                    { id: 'APPS', kind: 'BUILTIN', builtinTab: 'APPS', hidden: true },
+                    {
+                        id: apId(),
+                        kind: 'CUSTOM',
+                        title: 'Internal Tools',
+                        icon: 'Star',
+                        hidden: false,
+                        pieceNames: ['@activepieces/piece-internal-a', '@activepieces/piece-internal-b'],
+                        sections: [
+                            {
+                                id: apId(),
+                                title: 'CRM',
+                                pieceNames: ['@activepieces/piece-internal-crm'],
+                            },
+                        ],
+                    },
+                ],
+            }
+
+            // act
+            const response = await app?.inject({
+                method: 'POST',
+                url: `/api/v1/platforms/${mockPlatform.id}`,
+                headers: {
+                    authorization: `Bearer ${testToken}`,
+                },
+                body: { pieceSelectorConfig },
+            })
+
+            // assert
+            expect(response?.statusCode).toBe(StatusCodes.OK)
+            expect(response?.json().pieceSelectorConfig).toStrictEqual(pieceSelectorConfig)
+
+            // act - clear the config
+            const clearResponse = await app?.inject({
+                method: 'POST',
+                url: `/api/v1/platforms/${mockPlatform.id}`,
+                headers: {
+                    authorization: `Bearer ${testToken}`,
+                },
+                body: { pieceSelectorConfig: null },
+            })
+
+            // assert
+            expect(clearResponse?.statusCode).toBe(StatusCodes.OK)
+            expect(clearResponse?.json().pieceSelectorConfig).toBeNull()
+        }),
+
+        it('rejects invalid piece selector config', async () => {
+            // arrange
+            const { mockOwner, mockPlatform } = await mockAndSaveBasicSetup({
+                plan: {
+                    embeddingEnabled: false,
+                },
+                platform: {
+                },
+            })
+            const testToken = await generateMockToken({
+                type: PrincipalType.USER,
+                id: mockOwner.id,
+                platform: { id: mockPlatform.id },
+            })
+
+            // act
+            const response = await app?.inject({
+                method: 'POST',
+                url: `/api/v1/platforms/${mockPlatform.id}`,
+                headers: {
+                    authorization: `Bearer ${testToken}`,
+                },
+                body: {
+                    pieceSelectorConfig: {
+                        tabs: [
+                            { id: 'x', kind: 'BUILTIN', builtinTab: 'NOT_A_REAL_TAB', hidden: false },
+                        ],
+                    },
+                },
+            })
+
+            // assert
+            expect(response?.statusCode).toBe(StatusCodes.BAD_REQUEST)
+        }),
+
+        it('rejects a custom piece selector tab without a name', async () => {
+            // arrange
+            const { mockOwner, mockPlatform } = await mockAndSaveBasicSetup({
+                plan: {
+                    embeddingEnabled: false,
+                },
+                platform: {
+                },
+            })
+            const testToken = await generateMockToken({
+                type: PrincipalType.USER,
+                id: mockOwner.id,
+                platform: { id: mockPlatform.id },
+            })
+
+            // act
+            const response = await app?.inject({
+                method: 'POST',
+                url: `/api/v1/platforms/${mockPlatform.id}`,
+                headers: {
+                    authorization: `Bearer ${testToken}`,
+                },
+                body: {
+                    pieceSelectorConfig: {
+                        tabs: [
+                            { id: apId(), kind: 'CUSTOM', title: '   ', hidden: false, pieceNames: [] },
+                        ],
+                    },
+                },
+            })
+
+            // assert
+            expect(response?.statusCode).toBe(StatusCodes.BAD_REQUEST)
         }),
 
         it('fails if user is not owner', async () => {
@@ -332,15 +579,47 @@ describe('Platform API', () => {
             // assert
             expect(response?.statusCode).toBe(StatusCodes.OK)
 
-            expect(Object.keys(responseBody).length).toBe(23)
+            expect(Object.keys(responseBody).sort()).toStrictEqual([
+                'allowedAuthDomains',
+                'allowedEmbedOrigins',
+                'auditLogRetentionDays',
+                'autoCreatePersonalProjects',
+                'billingEnforced',
+                'cloudAuthEnabled',
+                'created',
+                'defaultProjectIds',
+                'emailAuthEnabled',
+                'enforceAllowedAuthDomains',
+                'favIconUrl',
+                'federatedAuthProviders',
+                'fullLogoUrl',
+                'googleAuthEnabled',
+                'id',
+                'logoIconUrl',
+                'name',
+                'ownerId',
+                'pieceSelectorConfig',
+                'pinnedPieces',
+                'plan',
+                'primaryColor',
+                'ssoDomain',
+                'ssoDomainVerification',
+                'themeColors',
+                'updated',
+                'usage',
+            ])
             expect(responseBody.id).toBe(mockPlatform.id)
             expect(responseBody.ownerId).toBe(mockOwner.id)
             expect(responseBody.name).toBe(mockPlatform.name)
+            expect(responseBody.billingEnforced).toBe(false)
             expect(responseBody.federatedAuthProviders.saml).toStrictEqual({})
             expect(responseBody.primaryColor).toBe(mockPlatform.primaryColor)
+            expect(responseBody.themeColors).toBeNull()
+            expect(responseBody.pieceSelectorConfig).toBeNull()
             expect(responseBody.logoIconUrl).toBe(mockPlatform.logoIconUrl)
             expect(responseBody.fullLogoUrl).toBe(mockPlatform.fullLogoUrl)
             expect(responseBody.favIconUrl).toBe(mockPlatform.favIconUrl)
+            expect(responseBody.autoCreatePersonalProjects).toBe(mockPlatform.autoCreatePersonalProjects)
         })
 
 
@@ -450,13 +729,13 @@ describe('Platform API', () => {
             // arrange
             const firstAccount = await mockAndSaveBasicSetup( {
                 plan: {
-                    plan: PlanName.STANDARD,
+                    plan: PlanName.FREE,
                 },
             })
             const secondAccount = await mockAndSaveBasicSetup(
                 {
                     plan: {
-                        plan: PlanName.STANDARD,
+                        plan: PlanName.FREE,
                     },
                 },
             )
@@ -481,7 +760,7 @@ describe('Platform API', () => {
 
             // assert
             expect(response?.statusCode).toBe(StatusCodes.NO_CONTENT)
-            await waitForDeletionJobs(deletionJobIds(firstAccount.mockPlatform.id, [firstAccount.mockProject.id]))
+            await waitForDeletionJobs(deletionJobIds(firstAccount.mockPlatform.id))
             const secondSolutionExists = await checkIfSolutionExistsInDb(secondSolution)
             expect(secondSolutionExists).toBe(true)
             const ownerSolutionExists = await checkIfSolutionExistsInDb(ownerSolution)
@@ -518,13 +797,13 @@ describe('Platform API', () => {
             // arrange
             const { mockOwner, mockPlatform } = await mockAndSaveBasicSetup( {
                 plan: {
-                    plan: PlanName.STANDARD,
+                    plan: PlanName.FREE,
                 },
             })
             const secondAccount = await mockAndSaveBasicSetup(
                 {
                     plan: {
-                        plan: PlanName.STANDARD,
+                        plan: PlanName.FREE,
                     },
                 },
             )
@@ -547,11 +826,73 @@ describe('Platform API', () => {
             // assert
             expect(response?.statusCode).toBe(StatusCodes.FORBIDDEN)
         }),
+        it('cuts off every member, flow and api key before the purge runs', async () => {
+            if (!isCloud) return
+            // arrange
+            const account = await mockAndSaveBasicSetup({
+                plan: { plan: PlanName.FREE },
+            })
+            const secondMember = createMockUser({
+                platformId: account.mockPlatform.id,
+                platformRole: PlatformRole.ADMIN,
+            })
+            await db.save('user_identity', createMockUserIdentity({ id: secondMember.identityId }))
+            await db.save('user', secondMember)
+
+            const apiKey = createMockApiKey({ platformId: account.mockPlatform.id })
+            await db.save('api_key', apiKey)
+
+            const flowVersionId = apId()
+            const enabledFlow = createMockFlow({
+                projectId: account.mockProject.id,
+                status: FlowStatus.ENABLED,
+                publishedVersionId: null,
+                operationStatus: FlowOperationStatus.NONE,
+            })
+            await databaseConnection().getRepository('flow').save([enabledFlow])
+            await databaseConnection().getRepository('flow_version').save([createMockFlowVersion({
+                id: flowVersionId,
+                flowId: enabledFlow.id,
+            })])
+            await databaseConnection().getRepository('flow').update(enabledFlow.id, { publishedVersionId: flowVersionId })
+
+            const testToken = await generateMockToken({
+                type: PrincipalType.USER,
+                id: account.mockOwner.id,
+                platform: { id: account.mockPlatform.id },
+            })
+
+            // act
+            const response = await app?.inject({
+                method: 'DELETE',
+                url: `/api/v1/platforms/${account.mockPlatform.id}`,
+                headers: { authorization: `Bearer ${testToken}` },
+            })
+
+            // assert — everything below is true before the delayed purge job runs
+            expect(response?.statusCode).toBe(StatusCodes.NO_CONTENT)
+
+            const owner = await db.findOneBy<User>('user', { id: account.mockOwner.id })
+            expect(owner?.status).toBe(UserStatus.INACTIVE)
+
+            const otherMember = await db.findOneBy<User>('user', { id: secondMember.id })
+            expect(otherMember?.status).toBe(UserStatus.INACTIVE)
+
+            const savedFlow = await db.findOneBy<Flow>('flow', { id: enabledFlow.id })
+            expect(savedFlow?.status).toBe(FlowStatus.DISABLED)
+
+            const savedApiKey = await db.findOneBy('api_key', { id: apiKey.id })
+            expect(savedApiKey).toBeNull()
+
+            const platform = await db.findOneBy('platform', { id: account.mockPlatform.id })
+            expect(platform).not.toBeNull()
+        }),
+
         it('deletes platform, project, user, and connections atomically', async () => {
             if (!isCloud) return
 
             const account = await mockAndSaveBasicSetup({
-                plan: { plan: PlanName.STANDARD },
+                plan: { plan: PlanName.FREE },
             })
 
             const connection = createMockConnection(
@@ -573,7 +914,7 @@ describe('Platform API', () => {
             })
 
             expect(response?.statusCode).toBe(StatusCodes.NO_CONTENT)
-            await waitForDeletionJobs(deletionJobIds(account.mockPlatform.id, [account.mockProject.id]))
+            await waitForDeletionJobs(deletionJobIds(account.mockPlatform.id))
 
             const platform = await db.findOneBy('platform', { id: account.mockPlatform.id })
             expect(platform).toBeNull()
@@ -595,7 +936,7 @@ describe('Platform API', () => {
             if (!isCloud) return
 
             const account = await mockAndSaveBasicSetup({
-                plan: { plan: PlanName.STANDARD },
+                plan: { plan: PlanName.FREE },
             })
 
             const flowVersionId = apId()
@@ -642,7 +983,7 @@ describe('Platform API', () => {
             })
 
             expect(response?.statusCode).toBe(StatusCodes.NO_CONTENT)
-            await waitForDeletionJobs(deletionJobIds(account.mockPlatform.id, [account.mockProject.id]))
+            await waitForDeletionJobs(deletionJobIds(account.mockPlatform.id))
 
             const savedEnabledFlow = await db.findOneBy('flow', { id: enabledFlow.id })
             expect(savedEnabledFlow).toBeNull()
@@ -668,12 +1009,12 @@ describe('Platform API', () => {
             // arrange
             const firstAccount = await mockAndSaveBasicSetup( {
                 plan: {
-                    plan: PlanName.STANDARD,
+                    plan: PlanName.FREE,
                 },
             })
             const secondPlatform = await mockAndSaveBasicSetup( {
                 plan: {
-                    plan: PlanName.STANDARD,
+                    plan: PlanName.FREE,
                 },
             })
             const secondUser = createMockUser({
@@ -697,7 +1038,7 @@ describe('Platform API', () => {
             })
             // assert
             expect(response?.statusCode).toBe(StatusCodes.NO_CONTENT)
-            await waitForDeletionJobs(deletionJobIds(firstAccount.mockPlatform.id, [firstAccount.mockProject.id]))
+            await waitForDeletionJobs(deletionJobIds(firstAccount.mockPlatform.id))
             const userIdentityExists = await db.findOneBy('user_identity', { id: firstAccount.mockUserIdentity.id })
             expect(userIdentityExists).not.toBeNull()
         })

@@ -2,13 +2,14 @@ import { createAction, Property } from '@activepieces/pieces-framework';
 import { githubAuth } from '../auth';
 import { githubApiCall } from '../common';
 import { HttpError, HttpMethod } from '@activepieces/pieces-common';
-import { HttpStatusCode } from 'axios';
+import { findUserActionOutputSchema } from '../output-schemas';
 
 export const githubFindUserAction = createAction({
   auth: githubAuth,
   name: 'find_user',
+  classification: 'READ',
   displayName: 'Find User',
-  description: 'Finds a user by their login name.',
+  description: 'Looks up a GitHub user by username.',
   audience: 'both',
   aiMetadata: {
     description:
@@ -18,10 +19,12 @@ export const githubFindUserAction = createAction({
   props: {
     username: Property.ShortText({
       displayName: 'Username',
-      description: 'The GitHub username (login) to look up.',
+      description: 'The name after github.com/ in their profile URL.',
+      placeholder: 'octocat',
       required: true,
     }),
   },
+  outputSchema: findUserActionOutputSchema,
   async run({ auth, propsValue }) {
     const { username } = propsValue;
 
@@ -37,8 +40,7 @@ export const githubFindUserAction = createAction({
         result: response.body,
       };
     } catch (e) {
-      const status = (e as HttpError).response.status;
-      if (status === HttpStatusCode.NotFound) {
+      if (e instanceof HttpError && e.response.status === 404) {
         return {
           found: false,
           result: {},

@@ -1,11 +1,12 @@
 import { createAction, Property } from '@activepieces/pieces-framework';
 import { httpClient, HttpMethod } from '@activepieces/pieces-common';
 import { freshdeskAuth } from '../..';
-import { isNil } from '@activepieces/shared';
+import { isNil } from '@activepieces/pieces-framework';
 
 export const getTicketStatus = createAction({
   auth: freshdeskAuth,
   name: 'get_ticket_status',
+  classification: 'READ',
   displayName: 'Get Ticket Status',
   description:
     'Get Ticket status from Freshdesk. Returns ticket_status, assigned_status, assigned_id',

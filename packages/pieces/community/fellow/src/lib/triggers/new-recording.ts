@@ -3,7 +3,7 @@ import { fellowAuth, getBaseUrl } from "../common/auth";
 import { DedupeStrategy, httpClient, HttpMethod, Polling, pollingHelper } from "@activepieces/pieces-common";
 import dayjs from 'dayjs';
 import { ListRecordingsResponse } from "../common/types";
-import { isNil } from "@activepieces/shared";
+import { isNil } from '@activepieces/pieces-framework';
 
 const polling: Polling<AppConnectionValueForAuthProperty<typeof fellowAuth>, Record<string, never>> = {
     strategy: DedupeStrategy.TIMEBASED,
@@ -63,6 +63,7 @@ const polling: Polling<AppConnectionValueForAuthProperty<typeof fellowAuth>, Rec
 
 export const newRecordingTrigger = createTrigger({
     name: 'new-recording',
+    classification: 'READ',
     auth: fellowAuth,
     displayName: 'New Recording',
     description: 'Triggers when a new recording is created.',
@@ -72,18 +73,10 @@ export const newRecordingTrigger = createTrigger({
     type: TriggerStrategy.POLLING,
     props: {},
     async onEnable(context) {
-        await pollingHelper.onEnable(polling, {
-            auth: context.auth,
-            store: context.store,
-            propsValue: context.propsValue,
-        });
+        await pollingHelper.onEnable(polling, context);
     },
     async onDisable(context) {
-        await pollingHelper.onDisable(polling, {
-            auth: context.auth,
-            store: context.store,
-            propsValue: context.propsValue,
-        });
+        await pollingHelper.onDisable(polling, context);
     },
     async test(context) {
         return await pollingHelper.test(polling, context);

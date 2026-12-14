@@ -1,18 +1,17 @@
-import {
-    ActivepiecesError,
-    AddPieceRequestBody,
-    ErrorCode,
-    PieceScope,
-    PrincipalType,
-    SERVICE_KEY_SECURITY_OPENAPI,
-} from '@activepieces/shared'
+import { ActivepiecesError, ErrorCode } from '@activepieces/core-utils'
+import { AddPieceRequestBody, PieceScope, PrincipalType, SERVICE_KEY_SECURITY_OPENAPI } from '@activepieces/shared'
 import { FastifyPluginAsyncZod, FastifyPluginCallbackZod } from 'fastify-type-provider-zod'
 import { StatusCodes } from 'http-status-codes'
 import { z } from 'zod'
 import { securityAccess } from '../../core/security/authorization/fastify-security'
+import { attachMultipartFieldsToBody } from '../../helper/multipart-body'
+import { platformAdminApi } from '../../mcp/platform-admin/platform-admin-api'
 import { pieceInstallService } from '../../pieces/piece-install-service'
+import { platformMustHaveFeatureEnabled } from '../authentication/ee-authorization'
 
 export const platformPieceModule: FastifyPluginAsyncZod = async (app) => {
+    app.addHook('onRoute', platformAdminApi.page('admin-guide/guides/manage-pieces'))
+    app.addHook('preHandler', platformMustHaveFeatureEnabled((platform) => platform.plan.customPiecesEnabled))
     await app.register(platformPieceController, { prefix: '/v1/pieces' })
 }
 
@@ -39,7 +38,9 @@ const platformPieceController: FastifyPluginCallbackZod = (
 const installPieceParams = {
     config: {
         security: securityAccess.platformAdminOnly([PrincipalType.USER, PrincipalType.SERVICE]),
+        mcp: { deny: true },
     },
+    preValidation: attachMultipartFieldsToBody,
     schema: {
         tags: ['pieces'],
         security: [SERVICE_KEY_SECURITY_OPENAPI],

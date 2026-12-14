@@ -1,7 +1,9 @@
+import { ApResourceKind } from '@activepieces/core-utils';
 import {
+  FlowActionType,
   FlowOperationType,
-  Step,
   FlowTriggerType,
+  Step,
   flowStructureUtil,
 } from '@activepieces/shared';
 import { useDraggable } from '@dnd-kit/core';
@@ -12,6 +14,8 @@ import { useBuilderStateContext } from '@/app/builder/builder-hooks';
 import { PieceSelector } from '@/app/builder/pieces-selector';
 import { LoopIterationInput } from '@/app/builder/run-details/loop-iteration-input';
 import { RightSideBarType } from '@/app/builder/types';
+import { aiHighlightKey } from '@/features/chat/lib/follow/ai-highlight-key';
+import { useAiHighlight } from '@/features/chat/lib/follow/use-ai-highlight';
 import { stepsHooks } from '@/features/pieces';
 import { cn } from '@/lib/utils';
 
@@ -25,6 +29,7 @@ import { StepNodeLogo } from './step-node-logo';
 import { ApStepNodeSkippedStatus } from './step-node-skipped-status';
 import { ApStepNodeStatusInDraft } from './step-node-status-in-draft';
 import { ApStepNodeStatusInRun } from './step-node-status-in-run';
+import { StepNodeVersionDot } from './step-node-version-dot';
 import { TriggerWidget } from './trigger-widget';
 
 const ApStepCanvasNode = React.memo(
@@ -53,6 +58,10 @@ const ApStepCanvasNode = React.memo(
       state.canvasOrientation,
     ]);
     const isHorizontal = canvasOrientation === 'horizontal';
+    useAiHighlight({
+      resource: { kind: ApResourceKind.FLOW, id: flowVersion.flowId },
+      key: aiHighlightKey.step(step.name),
+    });
     const { stepMetadata } = stepsHooks.useStepMetadata({
       step,
     });
@@ -61,7 +70,15 @@ const ApStepCanvasNode = React.memo(
       [step, flowVersion],
     );
     const isTrigger = flowStructureUtil.isTrigger(step.type);
-    const isSkipped = flowCanvasUtils.isSkipped(step.name, flowVersion.trigger);
+    const isSkipped = flowStructureUtil.isSkipped({
+      stepName: step.name,
+      trigger: flowVersion.trigger,
+    });
+    const stepDisplayName = flowCanvasUtils.getStepDisplayName(step);
+    const chevronClickOverride =
+      step.type === FlowTriggerType.EMPTY
+        ? () => setOpenedPieceSelectorStepNameOrAddButtonId(step.name)
+        : undefined;
 
     const { attributes, listeners, setNodeRef } = useDraggable({
       id: step.name,
@@ -73,23 +90,20 @@ const ApStepCanvasNode = React.memo(
 
     const handleStepClick = (
       e: React.MouseEvent<HTMLDivElement, MouseEvent>,
-      preventDefault = true,
+      stopPropagation = true,
     ) => {
       selectStepByName(step.name);
       setSelectedBranchIndex(null);
-      if (step.type === FlowTriggerType.EMPTY) {
-        setOpenedPieceSelectorStepNameOrAddButtonId(step.name);
-      }
-      if (preventDefault) {
+      if (stopPropagation) {
         e.stopPropagation();
-        e.preventDefault();
       }
     };
     const handleContextMenu = (
       e: React.MouseEvent<HTMLDivElement, MouseEvent>,
     ) => {
       handleStepClick(e, false);
-      if (isRightSidebarOpen) {
+      setOpenedPieceSelectorStepNameOrAddButtonId(null);
+      if (isRightSidebarOpen || !e.nativeEvent.isTrusted) {
         return;
       }
       e.preventDefault();
@@ -125,6 +139,8 @@ const ApStepCanvasNode = React.memo(
         {...{
           [`data-${flowCanvasConsts.STEP_CONTEXT_MENU_ATTRIBUTE}`]: step.name,
         }}
+        data-ai-field={aiHighlightKey.step(step.name)}
+        data-ai-scroll="canvas"
         style={{
           height: `${flowCanvasConsts.STEP_NODE_SIZE[canvasOrientation].height}px`,
           width: `${flowCanvasConsts.STEP_NODE_SIZE[canvasOrientation].width}px`,
@@ -132,15 +148,15 @@ const ApStepCanvasNode = React.memo(
         }}
         onContextMenu={(e) => handleContextMenu(e)}
         className={cn(
-          'transition-all border-box rounded-md border border-solid border-border relative overflow-visible  group',
+          'transition-all rounded-md border border-solid border-gray-6 relative overflow-visible  group',
           {
-            'border-primary': isSelected,
-            'bg-background': !isDragging,
+            'border-accent-9': isSelected,
+            'bg-gray-1': !isDragging,
             'border-none': isDragging,
             'shadow-none': isDragging,
-            'bg-accent': isSkipped,
+            'bg-gray-4': isSkipped,
             'rounded-tl-none': isTrigger && !isHorizontal,
-            'hover:border-ring': !isSelected,
+            'hover:border-gray-8': !isSelected,
           },
         )}
         onClick={(e) => handleStepClick(e)}
@@ -150,8 +166,10 @@ const ApStepCanvasNode = React.memo(
         {...stepNodeDivListeners}
       >
         {isTrigger && <TriggerWidget isSelected={isSelected} />}
-        <LoopIterationInput stepName={step.name} />
-        <ApStepNodeStatusInRun stepName={step.name} />
+        {step.type === FlowActionType.LOOP_ON_ITEMS && (
+          <LoopIterationInput stepName={step.name} />
+        )}
+        <ApStepNodeStatusInRun stepName={step.name} stepType={step.type} />
         <ApStepNodeSkippedStatus stepName={step.name} />
         <ApStepNodeStatusInDraft stepName={step.name} />
         <div
@@ -172,49 +190,58 @@ const ApStepCanvasNode = React.memo(
               {isHorizontal ? (
                 <div
                   className="flex items-center justify-center h-full w-full"
-                  onClick={(e) => {
-                    if (!isPieceSelectorOpened) {
-                      handleStepClick(e);
-                    }
-                  }}
+                  onClick={(e) => handleStepClick(e)}
                 >
                   <StepNodeLogo
                     isSkipped={isSkipped}
                     logoUrl={stepMetadata?.logoUrl ?? ''}
                     displayName={stepMetadata?.displayName ?? ''}
-                  />
+                  >
+                    <StepNodeVersionDot
+                      step={step}
+                      pieceDisplayName={stepMetadata?.displayName ?? ''}
+                    />
+                  </StepNodeLogo>
                 </div>
               ) : (
                 <div
                   className="flex items-center justify-center h-full w-full gap-[10px]"
-                  onClick={(e) => {
-                    if (!isPieceSelectorOpened) {
-                      handleStepClick(e);
-                    }
-                  }}
+                  onClick={(e) => handleStepClick(e)}
                 >
                   <StepNodeLogo
                     isSkipped={isSkipped}
                     logoUrl={stepMetadata?.logoUrl ?? ''}
                     displayName={stepMetadata?.displayName ?? ''}
-                  />
+                  >
+                    <StepNodeVersionDot
+                      step={step}
+                      pieceDisplayName={stepMetadata?.displayName ?? ''}
+                    />
+                  </StepNodeLogo>
                   <StepNodeDisplayName
-                    stepDisplayName={step.displayName}
+                    stepDisplayName={stepDisplayName}
                     stepIndex={stepIndex}
                     isSkipped={isSkipped}
                     pieceDisplayName={stepMetadata?.displayName ?? ''}
                     stepName={step.name}
                   />
-                  {!readonly && <StepNodeChevron />}
+                  {!readonly && (
+                    <StepNodeChevron onClickOverride={chevronClickOverride} />
+                  )}
                 </div>
               )}
             </PieceSelector>
           )}
           {isHorizontal && (
-            <div className="absolute top-full left-1/2 -translate-x-1/2 mt-1.5 w-[180px] flex justify-center pointer-events-none">
-              <div className="flex flex-col items-center min-w-0">
+            <div
+              style={{
+                width: `${flowCanvasConsts.HORIZONTAL_STEP_LABEL_WIDTH}px`,
+              }}
+              className="absolute top-full left-1/2 -translate-x-1/2 mt-1.5 flex justify-center pointer-events-none"
+            >
+              <div className="flex flex-col items-center min-w-0 pointer-events-auto">
                 <StepNodeDisplayName
-                  stepDisplayName={step.displayName}
+                  stepDisplayName={stepDisplayName}
                   stepIndex={stepIndex}
                   isSkipped={isSkipped}
                   pieceDisplayName={stepMetadata?.displayName ?? ''}
@@ -225,7 +252,7 @@ const ApStepCanvasNode = React.memo(
           )}
           {isHorizontal && !readonly && !isDragging && (
             <div className="absolute top-0 right-0  translate-x-[30px] z-10">
-              <StepNodeChevron />
+              <StepNodeChevron onClickOverride={chevronClickOverride} />
             </div>
           )}
 

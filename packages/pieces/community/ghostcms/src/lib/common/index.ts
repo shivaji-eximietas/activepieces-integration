@@ -2,14 +2,18 @@ import { HttpMethod, httpClient } from '@activepieces/pieces-common';
 import { Property } from '@activepieces/pieces-framework';
 
 import jwt from 'jsonwebtoken';
-import { ghostAuth } from '../..';
+import { ghostAuth } from '../auth';
 
 export const common = {
   properties: {
-    newsletters: (required = true) => {
+    newsletters: ({
+      required = true,
+      description = 'Newsletters the member is subscribed to.',
+    }: { required?: boolean; description?: string } = {}) => {
       return Property.MultiSelectDropdown({
         auth: ghostAuth,
         displayName: 'Newsletters',
+        description,
         required: required,
         refreshers: [],
         options: async ({ auth }) => {
@@ -39,6 +43,7 @@ export const common = {
       return Property.Dropdown({
         auth: ghostAuth,
         displayName: 'Member',
+        description: 'The member to change.',
         required: required,
         refreshers: [],
         options: async ({ auth }) => {
@@ -67,6 +72,8 @@ export const common = {
     author: Property.Dropdown({
       auth: ghostAuth,
       displayName: 'Author',
+      description: "Staff user shown as the post's author.",
+      width: 'half',
       required: true,
       refreshers: [],
       options: async ({ auth }) => {
@@ -94,6 +101,7 @@ export const common = {
     tags: Property.MultiSelectDropdown({
       auth: ghostAuth,
       displayName: 'Tags',
+      description: 'Existing tags to add to the post.',
       required: false,
       refreshers: [],
       options: async ({ auth }) => {
@@ -132,10 +140,10 @@ export const common = {
 
   async subscribeWebhook(auth: any, webhookType: string, webhookUrl: string) {
     const response = await httpClient.sendRequest({
-      url: `${auth.baseUrl}/ghost/api/admin/webhooks`,
+      url: `${auth.props.baseUrl}/ghost/api/admin/webhooks`,
       method: HttpMethod.POST,
       headers: {
-        Authorization: `Ghost ${common.jwtFromApiKey(auth.apiKey)}`,
+        Authorization: `Ghost ${common.jwtFromApiKey(auth.props.apiKey)}`,
       },
       body: {
         webhooks: [
@@ -152,10 +160,10 @@ export const common = {
 
   async unsubscribeWebhook(auth: any, webhookId: string) {
     const response = await httpClient.sendRequest({
-      url: `${auth.baseUrl}/ghost/api/admin/webhooks/${webhookId}`,
+      url: `${auth.props.baseUrl}/ghost/api/admin/webhooks/${webhookId}`,
       method: HttpMethod.DELETE,
       headers: {
-        Authorization: `Ghost ${common.jwtFromApiKey(auth.apiKey)}`,
+        Authorization: `Ghost ${common.jwtFromApiKey(auth.props.apiKey)}`,
       },
     });
 
@@ -164,11 +172,12 @@ export const common = {
 
   async getNewsletters(auth: any) {
     const response = await httpClient.sendRequest({
-      url: `${auth.baseUrl}/ghost/api/admin/newsletters`,
+      url: `${auth.props.baseUrl}/ghost/api/admin/newsletters`,
       method: HttpMethod.GET,
       headers: {
-        Authorization: `Ghost ${common.jwtFromApiKey(auth.apiKey)}`,
+        Authorization: `Ghost ${common.jwtFromApiKey(auth.props.apiKey)}`,
       },
+      queryParams: { limit: '100' },
     });
 
     return response.body;
@@ -176,11 +185,12 @@ export const common = {
 
   async getMembers(auth: any) {
     const response = await httpClient.sendRequest({
-      url: `${auth.baseUrl}/ghost/api/admin/members`,
+      url: `${auth.props.baseUrl}/ghost/api/admin/members`,
       method: HttpMethod.GET,
       headers: {
-        Authorization: `Ghost ${common.jwtFromApiKey(auth.apiKey)}`,
+        Authorization: `Ghost ${common.jwtFromApiKey(auth.props.apiKey)}`,
       },
+      queryParams: { limit: '100' },
     });
 
     return response.body;
@@ -188,11 +198,12 @@ export const common = {
 
   async getUsers(auth: any) {
     const response = await httpClient.sendRequest({
-      url: `${auth.baseUrl}/ghost/api/admin/users`,
+      url: `${auth.props.baseUrl}/ghost/api/admin/users`,
       method: HttpMethod.GET,
       headers: {
-        Authorization: `Ghost ${common.jwtFromApiKey(auth.apiKey)}`,
+        Authorization: `Ghost ${common.jwtFromApiKey(auth.props.apiKey)}`,
       },
+      queryParams: { limit: '100' },
     });
 
     return response.body;
@@ -200,11 +211,12 @@ export const common = {
 
   async getTags(auth: any) {
     const response = await httpClient.sendRequest({
-      url: `${auth.baseUrl}/ghost/api/admin/tags`,
+      url: `${auth.props.baseUrl}/ghost/api/admin/tags`,
       method: HttpMethod.GET,
       headers: {
-        Authorization: `Ghost ${common.jwtFromApiKey(auth.apiKey)}`,
+        Authorization: `Ghost ${common.jwtFromApiKey(auth.props.apiKey)}`,
       },
+      queryParams: { limit: '100' },
     });
 
     return response.body;

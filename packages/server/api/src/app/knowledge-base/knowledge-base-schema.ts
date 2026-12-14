@@ -1,4 +1,4 @@
-import { tryCatch } from '@activepieces/shared'
+import { tryCatch } from '@activepieces/core-utils'
 import { FastifyBaseLogger } from 'fastify'
 import { transaction } from '../core/db/transaction'
 import { databaseConnection } from '../database/database-connection'
@@ -48,6 +48,7 @@ export const knowledgeBaseSchema = {
                     "content" text NOT NULL,
                     "chunkIndex" integer NOT NULL,
                     "embedding" vector(768),
+                    "embeddedWith" character varying,
                     "metadata" jsonb,
                     CONSTRAINT "pk_knowledge_base_chunk" PRIMARY KEY ("id"),
                     CONSTRAINT "fk_kb_chunk_kb_file_id" FOREIGN KEY ("knowledgeBaseFileId") REFERENCES "knowledge_base_file"("id") ON DELETE CASCADE

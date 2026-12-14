@@ -13,6 +13,7 @@ import { ApLoopStartLineCanvasEdge as ApLoopStartCanvasEdge } from '../edges/loo
 import { ApRouterEndCanvasEdge } from '../edges/router-end-edge';
 import { ApRouterStartCanvasEdge } from '../edges/router-start-edge';
 import { ApStraightLineCanvasEdge } from '../edges/straight-line-edge';
+import { ApBatchRegionCanvasNode } from '../nodes/batch-region-node';
 import { ApBigAddButtonCanvasNode } from '../nodes/big-add-button-node';
 import ApGraphEndWidgetNode from '../nodes/flow-end-widget-node';
 import ApLoopReturnCanvasNode from '../nodes/loop-return-node';
@@ -25,6 +26,8 @@ import { ApEdgeType, ApNodeType } from './types';
 const ARC_LENGTH = flowCanvasLayoutConsts.ARC_LENGTH;
 const ORIENTATION_LAYOUT = flowCanvasLayoutConsts.ORIENTATION_LAYOUT;
 const STEP_NODE_SIZE = flowCanvasLayoutConsts.STEP_NODE_SIZE;
+const HORIZONTAL_STEP_LABEL_WIDTH =
+  flowCanvasLayoutConsts.HORIZONTAL_STEP_LABEL_WIDTH;
 const ARC_LEFT = `a${ARC_LENGTH},${ARC_LENGTH} 0 0,0 -${ARC_LENGTH},${ARC_LENGTH}`;
 const ARC_RIGHT = `a${ARC_LENGTH},${ARC_LENGTH} 0 0,1 ${ARC_LENGTH},${ARC_LENGTH}`;
 const ARC_LEFT_DOWN = `a${ARC_LENGTH},${ARC_LENGTH} 0 0,1 -${ARC_LENGTH},${ARC_LENGTH}`;
@@ -47,7 +50,10 @@ const DRAGGED_STEP_TAG = 'dragged-step';
 const DRAGGED_NOTE_TAG = 'dragged-note';
 const HORIZONTAL_SPACE_BETWEEN_NODES = FLOW_CANVAS_HSPACE;
 const AP_NODE_SIZE: Record<
-  Exclude<ApNodeType, ApNodeType.GRAPH_START_WIDGET | ApNodeType.NOTE>,
+  Exclude<
+    ApNodeType,
+    ApNodeType.GRAPH_START_WIDGET | ApNodeType.NOTE | ApNodeType.BATCH_REGION
+  >,
   { height: number; width: number }
 > = {
   [ApNodeType.BIG_ADD_BUTTON]: {
@@ -76,6 +82,7 @@ export const flowCanvasConsts = {
   ARC_LENGTH,
   ORIENTATION_LAYOUT,
   STEP_NODE_SIZE,
+  HORIZONTAL_STEP_LABEL_WIDTH,
   ARC_LEFT,
   ARC_RIGHT,
   ARC_LEFT_DOWN,
@@ -105,6 +112,7 @@ export const flowCanvasConsts = {
     [ApNodeType.BIG_ADD_BUTTON]: ApBigAddButtonCanvasNode,
     [ApNodeType.GRAPH_END_WIDGET]: ApGraphEndWidgetNode,
     [ApNodeType.NOTE]: ApNoteCanvasNode,
+    [ApNodeType.BATCH_REGION]: ApBatchRegionCanvasNode,
   },
   DRAGGED_STEP_TAG,
   DRAGGED_NOTE_TAG,

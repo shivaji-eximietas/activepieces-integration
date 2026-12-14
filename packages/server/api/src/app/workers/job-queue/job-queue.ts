@@ -1,13 +1,14 @@
+import { ApId, isNil, tryCatch } from '@activepieces/core-utils'
 import { apDayjsDuration, memoryLock } from '@activepieces/server-utils'
-import { ApId, EventDestinationJobData, ExecuteChatAgentJobData, ExecuteFlowJobData, getDefaultJobPriority, isNil, JOB_PRIORITY, JobData, PollingJobData, RenewWebhookJobData, ScheduleOptions, UserInteractionJobData, WebhookJobData, WorkerJobType } from '@activepieces/shared'
+import { EventDestinationJobData, ExecuteAgentRunJobData, ExecuteAiJobData, ExecuteFlowJobData, ExecutePersonalizationResearchJobData, getDefaultJobPriority, JOB_PRIORITY, JobData, PollingJobData, RenewWebhookJobData, ScheduleOptions, TriggerSourceScheduleType, UserInteractionJobData, WebhookJobData, WorkerJobType } from '@activepieces/shared'
 import { Job, Queue } from 'bullmq'
-import { BullMQOtel } from 'bullmq-otel'
 import { FastifyBaseLogger } from 'fastify'
-import { redisConnections } from '../../database/redis-connections'
-import { workerGroupService } from '../../ee/platform/platform-plan/worker-group.service'
+import { redisConnections, redisHelper } from '../../database/redis-connections'
 import { system } from '../../helper/system/system'
 import { AppSystemProp } from '../../helper/system/system-props'
-import { getWorkerGroupQueueName, QueueName } from '../job'
+import { QueueName } from '../job'
+import { workerGroupRouting } from '../worker-groups/worker-group-routing'
+import { jobReclaimCount } from './job-reclaim-count'
 
 const EIGHT_MINUTES_IN_MILLISECONDS = apDayjsDuration(8, 'minute').asMilliseconds()
 const REDIS_FAILED_JOB_RETENTION_DAYS = apDayjsDuration(system.getNumberOrThrow(AppSystemProp.REDIS_FAILED_JOB_RETENTION_DAYS), 'day').asSeconds()
@@ -24,14 +25,20 @@ export const jobQueue = (log: FastifyBaseLogger) => ({
         const { type, data } = params
 
         const platformId = data.platformId
-        const queueName = await getQueueName(platformId, log)
+        const projectId = 'projectId' in data ? data.projectId : null
+        const flowId = 'flowId' in data ? data.flowId : null
+        const queueName = await workerGroupRouting.resolveQueueForJob({ platformId, projectId, flowId, jobType: data.jobType, log })
         const queue = await ensureQueueExists({ log, queueName })
 
         switch (type) {
             case JobType.REPEATING: {
-                await queue.upsertJobScheduler(data.flowVersionId, {
-                    pattern: params.scheduleOptions.cronExpression,
-                    tz: params.scheduleOptions.timezone,
+                const { scheduleOptions } = params
+                await queue.upsertJobScheduler(data.flowVersionId, scheduleOptions.type === TriggerSourceScheduleType.INTERVAL ? {
+                    every: scheduleOptions.intervalMs,
+                    startDate: Date.now() + scheduleOptions.intervalMs,
+                } : {
+                    pattern: scheduleOptions.cronExpression,
+                    tz: scheduleOptions.timezone,
                 }, {
                     name: data.flowVersionId,
                     data,
@@ -46,10 +53,14 @@ export const jobQueue = (log: FastifyBaseLogger) => ({
                     priority: JOB_PRIORITY[getDefaultJobPriority(data)],
                     delay: params.delay,
                     jobId: params.id,
+                    ...(isNil(params.deduplication) ? {} : { deduplication: { id: params.deduplication.id, ttl: params.deduplication.ttlMs } }),
+                    ...(isNil(params.retryBackoffMs) ? {} : { backoff: { type: 'exponential', delay: params.retryBackoffMs } }),
                     ...(data.jobType === WorkerJobType.EVENT_DESTINATION ? { removeOnFail: true } : {}),
+                    ...([WorkerJobType.EXECUTE_AGENT_RUN, WorkerJobType.EXECUTE_AI].includes(data.jobType) ? { attempts: 1 } : {}),
                     ...isUserInteractionJob(data.jobType) ? {
                         attempts: 1,
                         removeOnComplete: { age: 300 },
+                        removeOnFail: true,
                     } : {},
                 })
             }
@@ -64,26 +75,54 @@ export const jobQueue = (log: FastifyBaseLogger) => ({
         )
 
         log.info({
-            flowVersionId,
+            flowVersion: { id: flowVersionId },
         }, '[jobQueue#removeRepeatingJob] removed jobs from all queues')
     },
 
-    async removeOneTimeJob({ jobId, platformId }: { jobId: ApId, platformId: string | null }): Promise<void> {
-        const queueName = await getQueueName(platformId, log)
+    async removeOneTimeJob({ jobId, platformId, projectId, flowId, jobType }: RemoveOneTimeJobParams): Promise<void> {
+        const queueName = await workerGroupRouting.resolveQueueForJob({ platformId, projectId, flowId, jobType, log })
         const queue = await ensureQueueExists({ log, queueName })
         const job = await queue.getJob(jobId)
-        if (!isNil(job)) {
-            await job.remove()
+        if (isNil(job)) {
             log.info({
-                jobId,
+                job: { id: jobId },
                 queueName,
-            }, '[jobQueue#removeOneTimeJob] removed job from queue')
+            }, '[jobQueue#removeOneTimeJob] job not found in queue')
             return
         }
+        const { error } = await tryCatch(() => job.remove())
+        if (error) {
+            log.info({
+                job: { id: jobId },
+                queueName,
+                error: String(error),
+            }, '[jobQueue#removeOneTimeJob] a worker holds the job')
+            return
+        }
+        await jobReclaimCount.clear({ jobId, log })
         log.info({
-            jobId,
+            job: { id: jobId },
             queueName,
-        }, '[jobQueue#removeOneTimeJob] job not found in queue')
+        }, '[jobQueue#removeOneTimeJob] removed job from queue')
+    },
+
+    async cancelAndReportNeverStarted({ jobId, platformId, projectId, jobType }: RemoveOneTimeJobParams): Promise<boolean> {
+        const queueName = await workerGroupRouting.resolveQueueForJob({ platformId, projectId, jobType, log })
+        const queue = await ensureQueueExists({ log, queueName })
+        const job = await queue.getJob(jobId)
+        if (isNil(job)) {
+            log.info({ job: { id: jobId }, queueName }, '[jobQueue#cancelAndReportNeverStarted] job not found')
+            return false
+        }
+        const everDequeued = !isNil(job.processedOn)
+        const { error } = await tryCatch(() => job.remove())
+        if (error) {
+            log.info({ job: { id: jobId, everDequeued }, queueName, error: String(error) }, '[jobQueue#cancelAndReportNeverStarted] a worker holds the job')
+            return false
+        }
+        await jobReclaimCount.clear({ jobId, log })
+        log.info({ job: { id: jobId, everDequeued }, queueName }, '[jobQueue#cancelAndReportNeverStarted] removed the abandoned job')
+        return !everDequeued
     },
 
     async getOrCreateQueue({ queueName }: { queueName: string }): Promise<Queue> {
@@ -102,6 +141,21 @@ export const jobQueue = (log: FastifyBaseLogger) => ({
         }
         return queue
     },
+    async removeAllFlowRunJobs({ flowRunId, platformId, projectId, flowId }: RemoveAllFlowRunJobsParams): Promise<void> {
+        const queueName = await workerGroupRouting.resolveQueueForJob({ platformId, projectId, flowId, jobType: WorkerJobType.EXECUTE_FLOW, log })
+        const queue = await ensureQueueExists({ log, queueName })
+        const queuedJobIds = await queue.getRanges(['waiting', 'paused', 'delayed'], 0, -1)
+        const matchingJobIds = queuedJobIds.filter((jobId) => jobId.startsWith(flowRunId))
+        const removalResults = await Promise.allSettled(matchingJobIds.map((jobId) => queue.remove(jobId)))
+        const removedJobIds = matchingJobIds
+            .filter((_, index) => {
+                const result = removalResults[index]
+                return result.status === 'fulfilled' && result.value === 1
+            })
+        await jobReclaimCount.clearMany({ jobIds: removedJobIds, log })
+        log.info({ flowRun: { id: flowRunId }, queueName, removedIds: removedJobIds }, '[jobQueue#removeAllFlowRunJobs] done')
+    },
+
     async close(): Promise<void> {
         log.info('[jobQueue#close] Closing job queue')
         const allQueues = [...dedicatedWorkersQueues.values()].filter(queue => !isNil(queue))
@@ -124,9 +178,7 @@ async function ensureQueueExists({ log, queueName }: { log: FastifyBaseLogger, q
                 return existingQueue
             }
 
-            const isOtpEnabled = system.getBoolean(AppSystemProp.OTEL_ENABLED)
             const queue = new Queue(queueName, {
-                telemetry: isOtpEnabled ? new BullMQOtel(queueName) : undefined,
                 connection: await redisConnections.create(),
                 defaultJobOptions: {
                     attempts: 2,
@@ -142,6 +194,7 @@ async function ensureQueueExists({ log, queueName }: { log: FastifyBaseLogger, q
                 },
             })
 
+            redisHelper.logErrors({ emitter: queue, source: `queue:${queueName}` })
             await queue.removeGlobalConcurrency()
             await queue.waitUntilReady()
 
@@ -158,8 +211,11 @@ async function ensureQueueExists({ log, queueName }: { log: FastifyBaseLogger, q
 const USER_INTERACTION_JOB_TYPES = new Set([
     WorkerJobType.EXECUTE_PROPERTY,
     WorkerJobType.EXECUTE_VALIDATION,
+    WorkerJobType.EXECUTE_RESOLVE_CONNECTION_IDENTIFIER,
     WorkerJobType.EXECUTE_TRIGGER_HOOK,
     WorkerJobType.EXECUTE_EXTRACT_PIECE_INFORMATION,
+    WorkerJobType.EXECUTE_TOKEN_REFRESH,
+    WorkerJobType.EXECUTE_ACTION,
 ])
 
 export function isUserInteractionJob(jobType: WorkerJobType): boolean {
@@ -170,21 +226,34 @@ export function isUserInteractionJobData(jobData: JobData): jobData is UserInter
     return USER_INTERACTION_JOB_TYPES.has(jobData.jobType)
 }
 
-async function getQueueName(platformId: string | null, log: FastifyBaseLogger): Promise<string> {
-    if (!platformId) {
-        return QueueName.WORKER_JOBS
+export function callerWaitingForResponse(jobData: JobData): { webserverId: string, requestId: string } | null {
+    if (isUserInteractionJobData(jobData)) {
+        return { webserverId: jobData.webserverId, requestId: jobData.requestId }
     }
-    const groupId = await workerGroupService(log).getWorkerGroupId({ platformId })
-    if (isNil(groupId)) {
-        return QueueName.WORKER_JOBS
+    if (jobData.jobType === WorkerJobType.EXECUTE_AI && !isNil(jobData.webserverId)) {
+        return { webserverId: jobData.webserverId, requestId: jobData.requestId }
     }
-    return getWorkerGroupQueueName(groupId)
+    return null
 }
-
 
 export enum JobType {
     REPEATING = 'repeating',
     ONE_TIME = 'one_time',
+}
+
+type RemoveOneTimeJobParams = {
+    jobId: ApId
+    platformId: string | null
+    projectId?: string | null
+    flowId?: string | null
+    jobType?: WorkerJobType
+}
+
+type RemoveAllFlowRunJobsParams = {
+    flowRunId: string
+    platformId: string | null
+    projectId?: string | null
+    flowId?: string | null
 }
 
 type BaseAddParams<JD extends Omit<JobData, 'engineToken'>, JT extends JobType> = {
@@ -196,6 +265,9 @@ type BaseAddParams<JD extends Omit<JobData, 'engineToken'>, JT extends JobType> 
 type RepeatingJobAddParams = BaseAddParams<PollingJobData | RenewWebhookJobData, JobType.REPEATING> & {
     scheduleOptions: ScheduleOptions
 }
-type OneTimeJobAddParams = BaseAddParams<ExecuteFlowJobData | WebhookJobData | UserInteractionJobData | EventDestinationJobData | ExecuteChatAgentJobData, JobType.ONE_TIME>
+type OneTimeJobAddParams = BaseAddParams<ExecuteFlowJobData | WebhookJobData | UserInteractionJobData | EventDestinationJobData | ExecuteAgentRunJobData | ExecuteAiJobData | ExecutePersonalizationResearchJobData, JobType.ONE_TIME> & {
+    retryBackoffMs?: number
+    deduplication?: { id: string, ttlMs: number }
+}
 
 export type AddJobParams<type extends JobType> = type extends JobType.REPEATING ? RepeatingJobAddParams : OneTimeJobAddParams

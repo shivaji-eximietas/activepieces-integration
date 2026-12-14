@@ -1,17 +1,41 @@
-## What does this PR do?
+## Description
 
-<!-- We need a clear description of what the PR does, as this will be used for the marketing team to generate the release notes. -->
-
-
-### Explain How the Feature Works
-<!-- Adding a video demonstration is optional but encourged! It helps reviewers / marketing team understand your implementation better. -->
-<!-- [Insert the video link here] -->
-
-### Relevant User Scenarios
-
-<!-- List specific use cases where this feature would be valuable. -->
-<!-- [Insert Pylon tickets or community posts here if possible] -->
+<!-- A clear description of what this PR does — this is used by the marketing team to generate release notes. -->
+<!-- Add sub-sections as needed, e.g. the issue it solves, how it works, relevant user scenarios, or a short screen recording. -->
 
 
 
-Fixes # (issue)
+## How was this tested?
+
+<!-- How did you verify the change: manual steps, automated tests, and which edition paths (CE / EE / Cloud) you checked. -->
+
+
+
+### If this goes wrong
+
+<!-- Required when the PR is labelled tier-high (database, run path, billing/auth, code pieces share, CI/deploy). How do we undo it: revert, flag, follow-up migration? Or write "irreversible:" and why it is safe. Delete this section otherwise. -->
+
+
+
+### Linear ticket
+
+<!-- "Fixes" on the last PR of the work, "Refs" on an earlier PR in a stack. Any team key works: ENG, AI, SRE, GIT, PIE. -->
+
+Fixes ENG-
+
+<!-- In a co-owned project, add a "### Project" section under "Linear ticket": the approach note link, the AC IDs this PR covers, and the file to start reading at. -->
+
+### Breaking change?  (required — CI fails if this is left unedited)
+
+<!-- Tick exactly one box. If either "yes", apply the "⛓️‍💥 breaking-change" label AND add an entry at the top of docs/install/reference/breaking-changes-unreleased.mdx (what changed + the action self-hosters must take). The release moves it onto the public Breaking Changes page; never write a version heading by hand. -->
+
+- [ ] no — reviewed, not breaking
+- [ ] yes — technical (removed/renamed API field or endpoint, dropped column, new required field, removed/required env var)
+- [ ] yes — functional (default/limit/behaviour change, new self-hosted setup step)
+
+### Security impact?  (required — CI fails if this is left unedited)
+
+<!-- Tick exactly one box. "Security-sensitive" = touches authentication, secrets, permissions/roles, cryptography, SSRF / outbound HTTP, or file handling. -->
+
+- [ ] no — reviewed, no security impact
+- [ ] yes — security-sensitive (call out the risk and mitigation in the description above)

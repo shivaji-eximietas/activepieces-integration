@@ -1,7 +1,7 @@
 import { createTrigger, TriggerStrategy, Property } from '@activepieces/pieces-framework';
 import { HttpError } from '@activepieces/pieces-common';
 import { dimoAuth } from '../../auth';
-import { WebhookHandshakeStrategy } from '@activepieces/shared';
+import { WebhookHandshakeStrategy } from '@activepieces/pieces-framework';
 import { DimoClient, getBooleanExpression } from '../../common/helpers';
 import {
 	CreateWebhookParams,
@@ -16,6 +16,7 @@ const TRIGGER_KEY = 'dimo-ignition-trigger';
 export const ignitionTrigger = createTrigger({
 	auth: dimoAuth,
 	name: 'ignition-trigger',
+	classification: 'READ',
 	displayName: 'Ignition Status Trigger',
 	description: 'Triggers when vehicle ignition status changes (ON/OFF).',
 	aiMetadata: {

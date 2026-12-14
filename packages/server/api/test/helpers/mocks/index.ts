@@ -1,75 +1,6 @@
+import { AIProviderName, apId, assertNotNullOrUndefined, isNil, ProjectRole, RoleType } from '@activepieces/core-utils'
 import { LATEST_CONTEXT_VERSION, PieceMetadata } from '@activepieces/pieces-framework'
-import { apDayjs } from '@activepieces/server-utils'
-import {
-    AiCreditsAutoTopUpState,
-    AIProvider,
-    AIProviderName,
-    apId,
-    ApiKey,
-    AppConnection,
-    AppConnectionScope,
-    AppConnectionStatus,
-    AppConnectionType,
-    ApplicationEvent,
-    ApplicationEventName,
-    assertNotNullOrUndefined,
-    Cell,
-    ColorName,
-    EventDestinationScope,
-    Field,
-    FieldType,
-    File,
-    FileCompression,
-    FileLocation,
-    FileType,
-    FilteredPieceBehavior,
-    Flow,
-    FlowOperationStatus,
-    FlowRun,
-    FlowRunStatus,
-    FlowStatus,
-    FlowTriggerType,
-    FlowVersion,
-    FlowVersionState,
-    LATEST_FLOW_SCHEMA_VERSION,
-    Folder,
-    GitBranchType,
-    GitRepo,
-    InvitationStatus,
-    InvitationType,
-    KeyAlgorithm,
-    OAuthApp,
-    OtpModel,
-    OtpState,
-    OtpType,
-    PackageType,
-    PiecesFilterType,
-    PieceType,
-    Platform,
-    PlatformPlan,
-    PlatformRole,
-    Project,
-    ProjectIcon,
-    ProjectMember,
-    ProjectPlan,
-    ProjectRelease,
-    ProjectReleaseType,
-    ProjectRole,
-    ProjectType,
-    Record,
-    RoleType,
-    RunEnvironment,
-    SigningKey,
-    Table,
-    TeamProjectsLimit,
-    Template,
-    TemplateStatus,
-    TemplateType,
-    User,
-    UserIdentity,
-    UserIdentityProvider,
-    UserInvitation,
-    UserStatus } from '@activepieces/shared'
+import { AIProvider, ApiKey, AppConnection, AppConnectionScope, AppConnectionStatus, AppConnectionType, ApplicationEvent, ApplicationEventName, Cell, ColorName, EventDestinationFormat, EventDestinationScope, Field, FieldType, File, FileCompression, FileLocation, FileType, Flow, FlowOperationStatus, FlowRun, FlowRunStatus, FlowStatus, FlowTriggerType, FlowVersion, FlowVersionState, Folder, GitBranchType, GitRepo, InvitationStatus, InvitationType, KeyAlgorithm, LATEST_FLOW_SCHEMA_VERSION, OAuthApp, OtpModel, OtpState, OtpType, PackageType, PiecesFilterType, PieceTrigger, PieceType, Platform, PlatformPlan, PlatformRole, Project, ProjectIcon, ProjectMember, ProjectPlan, ProjectRelease, ProjectReleaseType, ProjectType, Record, RunEnvironment, SigningKey, SsoProviderProtocol, SsoProviderStatus, Table, Template, TemplateStatus, TemplateType, User, UserIdentity, UserIdentityProvider, UserInvitation, UserStatus } from '@activepieces/shared'
 import { faker } from '@faker-js/faker'
 import bcrypt from 'bcrypt'
 import dayjs from 'dayjs'
@@ -79,20 +10,21 @@ import { databaseConnection } from '../../../src/app/database/database-connectio
 import { generateApiKey } from '../../../src/app/ee/api-keys/api-key-service'
 import { OAuthAppWithEncryptedSecret } from '../../../src/app/ee/oauth-apps/oauth-app.entity'
 import { PlatformPlanEntity } from '../../../src/app/ee/platform/platform-plan/platform-plan.entity'
+import { StoredEventDestinationHeaders } from '../../../src/app/event-destinations/event-destinations.entity'
 import { encryptUtils } from '../../../src/app/helper/encryption'
 import { PieceMetadataSchema } from '../../../src/app/pieces/metadata/piece-metadata-entity'
 import { pieceMetadataService } from '../../../src/app/pieces/metadata/piece-metadata-service'
-import { PieceTagSchema } from '../../../src/app/pieces/tags/pieces/piece-tag.entity'
-import { TagEntitySchema } from '../../../src/app/pieces/tags/tag-entity'
 
 export const CLOUD_PLATFORM_ID = 'cloud-id'
+
+const HASHED_OTP_VERSION = 1
 
 export const createMockUserIdentity = (userIdentity?: Partial<UserIdentity>): UserIdentity => {
     return {
         id: userIdentity?.id ?? apId(),
         created: userIdentity?.created ?? faker.date.recent().toISOString(),
         updated: userIdentity?.updated ?? faker.date.recent().toISOString(),
-        email: (userIdentity?.email ?? faker.internet.email()).toLowerCase().trim(),
+        email: (userIdentity?.email ?? `${apId()}@example.com`).toLowerCase().trim(),
         firstName: userIdentity?.firstName ?? faker.person.firstName(),
         lastName: userIdentity?.lastName ?? faker.person.lastName(),
         tokenVersion: userIdentity?.tokenVersion ?? undefined,
@@ -166,6 +98,7 @@ export const createMockPlan = (plan?: Partial<ProjectPlan>): ProjectPlan => {
         locked: plan?.locked ?? false,
         pieces: plan?.pieces ?? [],
         piecesFilterType: plan?.piecesFilterType ?? PiecesFilterType.NONE,
+        activeFlowsLimit: plan?.activeFlowsLimit ?? null,
     }
 }
 
@@ -198,9 +131,14 @@ export const createMockProject = (project?: Partial<Project>): Project => {
         platformId: project?.platformId ?? apId(),
         externalId: project?.externalId ?? apId(),
         releasesEnabled: project?.releasesEnabled ?? false,
+        sensitive: project?.sensitive ?? false,
+        isDefault: project?.isDefault ?? false,
+        notifyFlowOwnerOnFailure: project?.notifyFlowOwnerOnFailure ?? false,
         metadata: project?.metadata ?? null,
         type: project?.type ?? ProjectType.TEAM,
         poolId: project?.poolId ?? null,
+        workerGroupId: project?.workerGroupId ?? null,
+        executionDataRetentionDays: project?.executionDataRetentionDays ?? null,
         icon,
     }
 }
@@ -226,36 +164,34 @@ export const createMockPlatformPlan = (platformPlan?: Partial<PlatformPlan>): Pl
         updated: platformPlan?.updated ?? faker.date.recent().toISOString(),
         platformId: platformPlan?.platformId ?? apId(),
         tablesEnabled: platformPlan?.tablesEnabled ?? false,
-        includedAiCredits: platformPlan?.includedAiCredits ?? 0,
+        includedCredits: platformPlan?.includedCredits ?? 0,
         licenseKey: platformPlan?.licenseKey ?? faker.lorem.word(),
-        stripeCustomerId: undefined,
-        stripeSubscriptionId: undefined,
         ssoEnabled: platformPlan?.ssoEnabled ?? false,
         eventStreamingEnabled: platformPlan?.eventStreamingEnabled ?? false,
-        aiCreditsAutoTopUpState: AiCreditsAutoTopUpState.DISABLED,
         environmentsEnabled: platformPlan?.environmentsEnabled ?? false,
         analyticsEnabled: platformPlan?.analyticsEnabled ?? false,
         auditLogEnabled: platformPlan?.auditLogEnabled ?? false,
         globalConnectionsEnabled: platformPlan?.globalConnectionsEnabled ?? false,
         customRolesEnabled: platformPlan?.customRolesEnabled ?? false,
         managePiecesEnabled: platformPlan?.managePiecesEnabled ?? false,
+        customPiecesEnabled: platformPlan?.customPiecesEnabled ?? false,
         manageTemplatesEnabled: platformPlan?.manageTemplatesEnabled ?? false,
         customAppearanceEnabled: platformPlan?.customAppearanceEnabled ?? false,
         apiKeysEnabled: platformPlan?.apiKeysEnabled ?? false,
-        stripeSubscriptionStatus: undefined,
         showPoweredBy: platformPlan?.showPoweredBy ?? false,
         embeddingEnabled: platformPlan?.embeddingEnabled ?? false,
-        agentsEnabled: platformPlan?.agentsEnabled ?? false,
         aiProvidersEnabled: platformPlan?.aiProvidersEnabled ?? false,
         chatEnabled: platformPlan?.chatEnabled ?? false,
-        dataManipulationEnabled: platformPlan?.dataManipulationEnabled ?? false,
-        teamProjectsLimit: platformPlan?.teamProjectsLimit ?? TeamProjectsLimit.NONE,
+        agentsEnabled: platformPlan?.agentsEnabled ?? false,
+        workerGroupsEnabled: platformPlan?.workerGroupsEnabled ?? false,
+        billedTeamProjectsLimit: platformPlan?.billedTeamProjectsLimit === undefined ? 0 : platformPlan.billedTeamProjectsLimit,
+        usersLimit: platformPlan?.usersLimit ?? null,
+        scheduledUsersLimit: platformPlan?.scheduledUsersLimit ?? null,
         projectRolesEnabled: platformPlan?.projectRolesEnabled ?? false,
-        stripeSubscriptionEndDate: apDayjs().endOf('month').unix(),
-        stripeSubscriptionStartDate: apDayjs().startOf('month').unix(),
         plan: platformPlan?.plan,
         secretManagersEnabled: platformPlan?.secretManagersEnabled ?? false,
         scimEnabled: platformPlan?.scimEnabled ?? false,
+        multipleEmailDomainsEnabled: platformPlan?.multipleEmailDomainsEnabled ?? false,
         canary: platformPlan?.canary ?? false,
         customDomainsEnabled: false,
     }
@@ -272,19 +208,18 @@ export const createMockPlatform = (platform?: Partial<Platform>): Platform => {
         allowedEmbedOrigins: platform?.allowedEmbedOrigins ?? [],
         name: platform?.name ?? faker.lorem.word(),
         primaryColor: platform?.primaryColor ?? faker.color.rgb(),
-        logoIconUrl: platform?.logoIconUrl ?? faker.image.urlPlaceholder(),
-        fullLogoUrl: platform?.fullLogoUrl ?? faker.image.urlPlaceholder(),
+        themeColors: platform?.themeColors ?? null,
+        logoIconUrl: platform?.logoIconUrl ?? faker.image.url(),
+        fullLogoUrl: platform?.fullLogoUrl ?? faker.image.url(),
         emailAuthEnabled: platform?.emailAuthEnabled ?? faker.datatype.boolean(),
+        autoCreatePersonalProjects: platform?.autoCreatePersonalProjects ?? true,
         pinnedPieces: platform?.pinnedPieces ?? [],
-        favIconUrl: platform?.favIconUrl ?? faker.image.urlPlaceholder(),
-        filteredPieceNames: platform?.filteredPieceNames ?? [],
-        filteredPieceBehavior:
-            platform?.filteredPieceBehavior ??
-            faker.helpers.enumValue(FilteredPieceBehavior),
+        favIconUrl: platform?.favIconUrl ?? faker.image.url(),
         cloudAuthEnabled: platform?.cloudAuthEnabled ?? faker.datatype.boolean(),
         googleAuthEnabled: platform?.googleAuthEnabled ?? true,
         ssoDomain: platform?.ssoDomain ?? null,
         ssoDomainVerification: platform?.ssoDomainVerification ?? null,
+        auditLogRetentionDays: platform?.auditLogRetentionDays ?? null,
     }
 }
 
@@ -380,28 +315,6 @@ export const createMockSigningKey = (
 }
 
 
-export const createMockTag = (tag?: Partial<Omit<TagEntitySchema, 'platform'>>): Omit<TagEntitySchema, 'platform'> => {
-    return {
-        id: tag?.id ?? apId(),
-        created: tag?.created ?? faker.date.recent().toISOString(),
-        updated: tag?.updated ?? faker.date.recent().toISOString(),
-        platformId: tag?.platformId ?? apId(),
-        name: tag?.name ?? faker.lorem.word(),
-    }
-}
-
-
-export const createMockPieceTag = (request: Partial<Omit<PieceTagSchema, 'platform' | 'tag'>>): Omit<PieceTagSchema, 'platform' | 'tag'> => {
-    return {
-        id: request.id ?? apId(),
-        created: request.created ?? faker.date.recent().toISOString(),
-        updated: request.updated ?? faker.date.recent().toISOString(),
-        platformId: request.platformId ?? apId(),
-        pieceName: request.pieceName ?? faker.lorem.word(),
-        tagId: request.tagId ?? apId(),
-    }
-}
-
 export const createMockPieceMetadata = (
     pieceMetadata?: Partial<Omit<PieceMetadataSchema, 'project'>>,
 ): Omit<PieceMetadataSchema, 'project'> => {
@@ -412,7 +325,7 @@ export const createMockPieceMetadata = (
         updated: pieceMetadata?.updated ?? faker.date.recent().toISOString(),
         name: pieceMetadata?.name ?? faker.lorem.word(),
         displayName: pieceMetadata?.displayName ?? faker.lorem.word(),
-        logoUrl: pieceMetadata?.logoUrl ?? faker.image.urlPlaceholder(),
+        logoUrl: pieceMetadata?.logoUrl ?? faker.image.url(),
         description: pieceMetadata?.description ?? faker.lorem.sentence(),
         directoryPath: pieceMetadata?.directoryPath,
         auth: pieceMetadata?.auth,
@@ -429,6 +342,7 @@ export const createMockPieceMetadata = (
         archiveId: pieceMetadata?.archiveId,
         categories: pieceMetadata?.categories ?? [],
         contextInfo: pieceMetadata?.contextInfo ?? { version: LATEST_CONTEXT_VERSION },
+        i18n: pieceMetadata?.i18n,
     }
 }
 
@@ -463,7 +377,15 @@ export const createMockOtp = (otp?: Partial<OtpModel>): OtpModel => {
         value:
             otp?.value ?? faker.number.int({ min: 100000, max: 999999 }).toString(),
         state: otp?.state ?? faker.helpers.enumValue(OtpState),
+        attempts: otp?.attempts ?? 0,
+        version: otp?.version ?? 0,
     }
+}
+
+export const createMockOtpWithCode = async (otp?: Partial<OtpModel>): Promise<MockOtpWithCode> => {
+    const code = otp?.value ?? faker.number.int({ min: 100000, max: 999999 }).toString()
+    const value = await encryptUtils.hmacString(code)
+    return { otp: createMockOtp({ ...otp, value, version: HASHED_OTP_VERSION }), code }
 }
 
 export const createMockFlowRun = (flowRun?: Partial<FlowRun>): FlowRun => {
@@ -477,6 +399,7 @@ export const createMockFlowRun = (flowRun?: Partial<FlowRun>): FlowRun => {
         steps: {},
         failParentOnFailure: flowRun?.failParentOnFailure ?? false,
         parentRunId: flowRun?.parentRunId ?? undefined,
+        parentWaitpointId: flowRun?.parentWaitpointId ?? undefined,
         flowVersionId: flowRun?.flowVersionId ?? apId(),
         flowVersion: flowRun?.flowVersion,
         logsFileId: flowRun?.logsFileId ?? null,
@@ -532,6 +455,21 @@ export const createMockFlowVersion = (
     }
 }
 
+export const createMockPieceTrigger = ({ pieceName, triggerName }: { pieceName: string, triggerName: string }): PieceTrigger => ({
+    type: FlowTriggerType.PIECE,
+    name: 'trigger',
+    displayName: 'Trigger',
+    valid: true,
+    lastUpdatedDate: dayjs().toISOString(),
+    settings: {
+        pieceName,
+        pieceVersion: '0.0.1',
+        triggerName,
+        input: {},
+        propertySettings: {},
+    },
+})
+
 export const createMockConnection = (connection: Partial<AppConnection>, ownerId: string): AppConnection<AppConnectionType.SECRET_TEXT> => {
     return {
         id: connection?.id ?? apId(),
@@ -580,6 +518,7 @@ export const createMockField = ({ tableId, projectId }: { tableId: string, proje
         },
         externalId: apId(),
         projectId,
+        position: 0,
         type: FieldType.STATIC_DROPDOWN,
     }
 }
@@ -677,10 +616,11 @@ export const mockAndSaveBasicSetup = async (params?: MockBasicSetupParams): Prom
     const mockPlatform = createMockPlatform({
         ...params?.platform,
         ownerId: mockOwner.id,
-        filteredPieceBehavior: params?.platform?.filteredPieceBehavior ?? FilteredPieceBehavior.BLOCKED,
     })
 
     await databaseConnection().getRepository('platform').save(mockPlatform)
+    await saveEmailDomainOfMockPlatform(mockPlatform)
+    await saveSsoProviderOfMockPlatform(mockPlatform)
     const hasPlanTable = databaseConnection().hasMetadata(PlatformPlanEntity)
     if (hasPlanTable) {
         const mockPlatformPlan = createMockPlatformPlan({
@@ -688,8 +628,8 @@ export const mockAndSaveBasicSetup = async (params?: MockBasicSetupParams): Prom
             auditLogEnabled: true,
             apiKeysEnabled: true,
             customRolesEnabled: true,
-            teamProjectsLimit: TeamProjectsLimit.UNLIMITED,
-            includedAiCredits: 1000,
+            billedTeamProjectsLimit: null,
+            includedCredits: 1000,
             ...params?.plan,
         })
         await databaseConnection().getRepository('platform_plan').upsert(mockPlatformPlan, ['platformId'])
@@ -711,6 +651,34 @@ export const mockAndSaveBasicSetup = async (params?: MockBasicSetupParams): Prom
         mockPlatform,
         mockProject,
     }
+}
+
+export const saveEmailDomainOfMockPlatform = async (platform: Platform): Promise<void> => {
+    if (isNil(platform.ssoDomain) || isNil(platform.ssoDomainVerification)) {
+        return
+    }
+    await databaseConnection().getRepository('email_domain').save({
+        id: apId(),
+        created: platform.ssoDomainVerification.createdAt,
+        platformId: platform.id,
+        domain: platform.ssoDomain.toLowerCase(),
+        verificationStatus: platform.ssoDomainVerification.status,
+        verificationRecordValue: platform.ssoDomainVerification.record.value,
+    })
+}
+
+export const saveSsoProviderOfMockPlatform = async (platform: Platform): Promise<void> => {
+    const saml = platform.federatedAuthProviders?.saml
+    if (isNil(saml)) {
+        return
+    }
+    await databaseConnection().getRepository('sso_provider').createQueryBuilder().insert().values({
+        id: apId(),
+        platformId: platform.id,
+        protocol: SsoProviderProtocol.SAML,
+        status: SsoProviderStatus.ENABLED,
+        config: { ...saml, spEntityId: 'Activepieces' },
+    }).orIgnore().execute()
 }
 
 type MockBasicSetupWithApiKey = MockBasicSetup & { mockApiKey: ApiKey & { value: string } }
@@ -774,7 +742,7 @@ export const createMockProjectRelease = (projectRelease?: Partial<ProjectRelease
     }
 }
 
-export const createMockAIProvider = async (aiProvider?: Partial<AIProvider>): Promise<Omit<AIProviderSchema, 'platform'>> => {
+export const createMockAIProvider = async (aiProvider?: MockAIProviderParams): Promise<Omit<AIProviderSchema, 'platform'>> => {
     return {
         id: aiProvider?.id ?? apId(),
         created: aiProvider?.created ?? faker.date.recent().toISOString(),
@@ -783,19 +751,34 @@ export const createMockAIProvider = async (aiProvider?: Partial<AIProvider>): Pr
         provider: aiProvider?.provider ?? faker.helpers.enumValue(AIProviderName),
         displayName: aiProvider?.displayName ?? faker.lorem.word(),
         auth: await encryptUtils.encryptObject({
-            apiKey: process.env.OPENAI_API_KEY ?? faker.string.uuid(),
+            apiKey: process.env.OPENAI_API_KEY || faker.string.uuid(),
         }),
         config: aiProvider?.config ?? {},
-        enabledForChat: aiProvider?.provider === AIProviderName.ACTIVEPIECES ? true : false,
+        enabledForChat: aiProvider?.enabledForChat ?? (aiProvider?.provider === AIProviderName.ACTIVEPIECES),
+        modelScope: aiProvider?.modelScope ?? 'all',
+        modelIds: aiProvider?.modelIds ?? [],
+        projectScope: aiProvider?.projectScope ?? 'all',
+        projectIds: aiProvider?.projectIds ?? [],
+        status: 'active',
+        statusReason: null,
+        statusUpdated: null,
+        statusVersion: 0,
     }
 
 }
 
-export const mockAndSaveAIProvider = async (params?: Partial<AIProvider>): Promise<Omit<AIProviderSchema, 'platform'>> => {
+export const mockAndSaveAIProvider = async (params?: MockAIProviderParams): Promise<Omit<AIProviderSchema, 'platform'>> => {
     const mockAIProvider = await createMockAIProvider(params)
-    await databaseConnection().getRepository('ai_provider').upsert(mockAIProvider, ['platformId', 'provider'])
+    await databaseConnection().getRepository('ai_provider').save(mockAIProvider)
     return mockAIProvider
 }
+
+type MockOtpWithCode = {
+    otp: OtpModel
+    code: string
+}
+
+type MockAIProviderParams = Partial<AIProvider> & Partial<Pick<AIProviderSchema, 'enabledForChat' | 'modelScope' | 'modelIds' | 'projectScope' | 'projectIds'>>
 
 export const mockPieceMetadata = async (mockLog: FastifyBaseLogger): Promise<PieceMetadata> => {
     const { mockPlatform } = await mockAndSaveBasicSetup()
@@ -808,36 +791,31 @@ export const mockPieceMetadata = async (mockLog: FastifyBaseLogger): Promise<Pie
     return mockPieceMetadata
 }
 
+export const createMockWaitpoint = (waitpoint?: Partial<MockWaitpoint>): MockWaitpoint => {
+    return {
+        id: waitpoint?.id ?? apId(),
+        flowRunId: waitpoint?.flowRunId ?? apId(),
+        projectId: waitpoint?.projectId ?? apId(),
+        stepName: waitpoint?.stepName ?? 'approval',
+        type: waitpoint?.type ?? 'WEBHOOK',
+        status: waitpoint?.status ?? 'PENDING',
+        httpRequestId: waitpoint?.httpRequestId ?? null,
+        workerHandlerId: waitpoint?.workerHandlerId ?? null,
+    }
+}
+
 export const createMockFolder = (folder?: Partial<Folder>): Folder => {
     return {
         id: folder?.id ?? apId(),
         created: folder?.created ?? faker.date.recent().toISOString(),
         updated: folder?.updated ?? faker.date.recent().toISOString(),
         projectId: folder?.projectId ?? apId(),
-        displayName: folder?.displayName ?? faker.lorem.word(),
+        displayName: folder?.displayName ?? `${faker.lorem.word()}-${apId()}`,
         displayOrder: folder?.displayOrder ?? faker.number.int({ min: 0, max: 100 }),
     }
 }
 
-export const createMockEventDestination = (eventDestination?: Partial<{
-    id: string
-    created: string
-    updated: string
-    platformId: string
-    projectId: string | null
-    events: ApplicationEventName[]
-    url: string
-    scope: EventDestinationScope
-}>): {
-    id: string
-    created: string
-    updated: string
-    platformId: string
-    projectId: string | null
-    events: ApplicationEventName[]
-    url: string
-    scope: EventDestinationScope
-} => {
+export const createMockEventDestination = (eventDestination?: Partial<MockEventDestination>): MockEventDestination => {
     return {
         id: eventDestination?.id ?? apId(),
         created: eventDestination?.created ?? faker.date.recent().toISOString(),
@@ -847,7 +825,24 @@ export const createMockEventDestination = (eventDestination?: Partial<{
         events: eventDestination?.events ?? [faker.helpers.enumValue(ApplicationEventName)],
         url: eventDestination?.url ?? faker.internet.url(),
         scope: eventDestination?.scope ?? EventDestinationScope.PLATFORM,
+        enabled: eventDestination?.enabled ?? true,
+        headers: eventDestination?.headers ?? null,
+        format: eventDestination?.format ?? EventDestinationFormat.RAW,
     }
+}
+
+type MockEventDestination = {
+    id: string
+    created: string
+    updated: string
+    platformId: string
+    projectId: string | null
+    events: ApplicationEventName[]
+    url: string
+    scope: EventDestinationScope
+    enabled: boolean
+    headers: StoredEventDestinationHeaders | null
+    format: EventDestinationFormat
 }
 
 type CreateMockPlatformWithOwnerParams = {
@@ -875,4 +870,15 @@ type MockBasicSetupParams = {
     plan?: Partial<PlatformPlan>
     platform?: Partial<Platform>
     project?: Partial<Project>
+}
+
+export type MockWaitpoint = {
+    id: string
+    flowRunId: string
+    projectId: string
+    stepName: string
+    type: string
+    status: string
+    httpRequestId: string | null
+    workerHandlerId: string | null
 }

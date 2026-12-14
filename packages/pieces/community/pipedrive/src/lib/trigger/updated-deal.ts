@@ -15,8 +15,9 @@ import {
 import { pipedriveAuth } from '../auth';
 import { AuthenticationType, httpClient, HttpMethod } from '@activepieces/pieces-common';
 import { FieldsResponse, GetField, RequestParams } from '../common/types';
-import { isNil } from '@activepieces/shared';
+import { isNil } from '@activepieces/pieces-framework';
 import { DEAL_OPTIONAL_FIELDS } from '../common/constants';
+import { updatedDealTriggerOutputSchema } from '../output-schemas';
 
 interface PipedriveDealV2 {
 	id: number;
@@ -94,6 +95,8 @@ interface GetDealResponseV2 {
 export const updatedDeal = createTrigger({
 	auth: pipedriveAuth,
 	name: 'updated_deal',
+	outputSchema: updatedDealTriggerOutputSchema,
+	classification: 'READ',
 	displayName: 'Updated Deal',
 	description: 'Triggers when a deal is updated.',
 	aiMetadata: {

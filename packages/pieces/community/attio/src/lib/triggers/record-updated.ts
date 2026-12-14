@@ -3,16 +3,18 @@ import { HttpMethod } from '@activepieces/pieces-common';
 import { attioApiCall, verifyWebhookSignature } from '../common/client';
 import { attioAuth } from '../auth';
 import { objectAttributeDropdown, objectTypeIdDropdown } from '../common/props';
-import { ObjectWebhookPayload, WebhookResponse } from '../common/types';
-import { isNil } from '@activepieces/shared';
+import { AttributeResponse, ObjectWebhookPayload, WebhookResponse } from '../common/types';
+import { isNil } from '@activepieces/pieces-framework';
+import { createRecordOutputSchema } from '../output-schemas';
 
 const TRIGGER_KEY = 'updated-record-trigger';
 
 export const recordUpdatedTrigger = createTrigger({
 	name: 'record_updated',
+	outputSchema: createRecordOutputSchema,
+	classification: 'READ',
 	displayName: 'Record Updated',
-	description:
-		'Triggers when an existing record is updated (people, companies, deals, etc.).',
+	description: 'Triggers when a record of the chosen type is updated.',
 	aiMetadata: {
 		description: 'Fires when an existing record in the selected Attio object type is updated. Can optionally be narrowed to updates involving a specific attribute, and further to when that attribute equals a given value. Represents a change to a CRM entity.',
 	},
@@ -20,6 +22,7 @@ export const recordUpdatedTrigger = createTrigger({
 	props: {
 		objectTypeId: objectTypeIdDropdown({
 			displayName: 'Object',
+			description: 'The type of record to watch.',
 			required: true,
 		}),
 		filter_attribute: objectAttributeDropdown({
@@ -29,14 +32,28 @@ export const recordUpdatedTrigger = createTrigger({
 		}),
 		filter_value: Property.ShortText({
 			displayName: 'Filter Value',
-			description:
-				'Only trigger when the selected field equals this value (case-insensitive). Leave empty to trigger on any update to that field.',
+			description: "Needs a Filter Field. Matches the field's new value, any case.",
 			required: false,
 		}),
 	},
 	type: TriggerStrategy.WEBHOOK,
 	sampleData: {},
 	async onEnable(context) {
+		const { objectTypeId, filter_attribute } = context.propsValue;
+
+		const attributeId = filter_attribute
+			? await fetchAttributeId({
+					accessToken: context.auth.secret_text,
+					objectTypeId,
+					attributeSlug: filter_attribute,
+			  })
+			: undefined;
+
+		const filterConditions = [
+			{ field: 'id.object_id', operator: 'equals', value: objectTypeId },
+			...(attributeId ? [{ field: 'id.attribute_id', operator: 'equals', value: attributeId }] : []),
+		];
+
 		const response = await attioApiCall<{ data: WebhookResponse }>({
 			accessToken: context.auth.secret_text,
 			method: HttpMethod.POST,
@@ -47,30 +64,21 @@ export const recordUpdatedTrigger = createTrigger({
 					subscriptions: [
 						{
 							event_type: 'record.updated',
-							filter: {
-								$and: [
-									{
-										field: 'id.object_id',
-										operator: 'equals',
-										value: context.propsValue.objectTypeId,
-									},
-								],
-							},
+							filter: { $and: filterConditions },
 						},
 					],
 				},
 			},
 		});
 
-		await context.store.put<{ webhookId: string; WebhookSecret: string }>(TRIGGER_KEY, {
+		await context.store.put<TriggerData>(TRIGGER_KEY, {
 			webhookId: response.data.id.webhook_id,
 			WebhookSecret: response.data.secret,
+			attributeId,
 		});
 	},
 	async onDisable(context) {
-		const webhookData = await context.store.get<{ webhookId: string; WebhookSecret: string }>(
-			TRIGGER_KEY,
-		);
+		const webhookData = await context.store.get<TriggerData>(TRIGGER_KEY);
 		if (!isNil(webhookData) && webhookData.webhookId) {
 			await attioApiCall({
 				accessToken: context.auth.secret_text,
@@ -97,9 +105,7 @@ export const recordUpdatedTrigger = createTrigger({
 		return filtered.slice(0, 5);
 	},
 	async run(context) {
-		const triggerData = await context.store.get<{ webhookId: string; WebhookSecret: string }>(
-			TRIGGER_KEY,
-		);
+		const triggerData = await context.store.get<TriggerData>(TRIGGER_KEY);
 
 		const webhookSecret = triggerData?.WebhookSecret;
 		const webhookSignatureHeader = context.payload.headers['attio-signature'];
@@ -110,28 +116,59 @@ export const recordUpdatedTrigger = createTrigger({
 		}
 
 		const payload = context.payload.body as ObjectWebhookPayload;
-		const event = payload.events?.[0];
+		const recordIds = collectMatchingRecordIds(payload.events ?? [], triggerData?.attributeId);
 
-		if (!event) return [];
+		if (recordIds.length === 0) return [];
 
-		const recordId = event.id.record_id;
+		const { objectTypeId, filter_attribute, filter_value } = context.propsValue;
 
-		const response = await attioApiCall<{ data: Record<string, unknown> }>({
-			accessToken: context.auth.secret_text,
-			method: HttpMethod.GET,
-			resourceUri: `/objects/${context.propsValue.objectTypeId}/records/${recordId}`,
-		});
+		const results = await Promise.allSettled(
+			recordIds.map((recordId) =>
+				attioApiCall<{ data: Record<string, unknown> }>({
+					accessToken: context.auth.secret_text,
+					method: HttpMethod.GET,
+					resourceUri: `/objects/${objectTypeId}/records/${recordId}`,
+					retries: 2,
+				}).then((response) => response.data),
+			),
+		);
 
-		const record = response.data;
-		const { filter_attribute, filter_value } = context.propsValue;
+		const records = results
+			.filter((result) => result.status === 'fulfilled')
+			.map((result) => result.value);
 
-		if (!recordMatchesFilter(record, filter_attribute, filter_value)) {
-			return [];
-		}
-
-		return [record];
+		return records.filter((record) => recordMatchesFilter(record, filter_attribute, filter_value));
 	},
 });
+
+function collectMatchingRecordIds(
+	events: ObjectWebhookPayload['events'],
+	filterAttributeId: string | undefined,
+): string[] {
+	const relevantEvents = filterAttributeId
+		? events.filter((event) => event.id.attribute_id === filterAttributeId)
+		: events;
+
+	return [...new Set(relevantEvents.map((event) => event.id.record_id))];
+}
+
+async function fetchAttributeId({
+	accessToken,
+	objectTypeId,
+	attributeSlug,
+}: {
+	accessToken: string;
+	objectTypeId: string | undefined;
+	attributeSlug: string;
+}): Promise<string> {
+	const response = await attioApiCall<{ data: AttributeResponse }>({
+		accessToken,
+		method: HttpMethod.GET,
+		resourceUri: `/objects/${objectTypeId}/attributes/${attributeSlug}`,
+	});
+
+	return response.data.id.attribute_id;
+}
 
 function recordMatchesFilter(
 	record: Record<string, unknown>,
@@ -178,3 +215,9 @@ function extractAttributeDisplayValue(valueObj: Record<string, unknown>): string
 		(valueObj['value'] !== undefined ? String(valueObj['value']) : null)
 	);
 }
+
+type TriggerData = {
+	webhookId: string;
+	WebhookSecret: string;
+	attributeId?: string;
+};

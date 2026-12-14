@@ -6,7 +6,6 @@ import { useFormContext } from 'react-hook-form';
 
 import { TextWithIcon } from '@/components/custom/text-with-icon';
 import { Button } from '@/components/ui/button';
-import { FormControl, FormField, FormItem } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import {
   Sortable,
@@ -61,28 +60,19 @@ const ArrayInput = React.memo(
       );
     };
 
+    // `fields` is the single source of truth: it owns both the stable row id and
+    // the value. Mutations derive a new `fields` array from it (preserving ids)
+    // and project the values onto the form. Rebuilding from `form.getValues()`
+    // here would resurrect any holes a prior reorder left in the form value and
+    // would churn every row id, so it is deliberately avoided. See issue #13897.
     const append = () => {
-      const formValues = form.getValues(inputName) || [];
-      const newFields = [
-        ...formValues.map((value: string) => ({
-          id: nanoid(),
-          value,
-        })),
-        { id: nanoid(), value: '' },
-      ];
-
+      const newFields = [...fields, { id: nanoid(), value: '' }];
       setFields(newFields);
       updateFormValue(newFields);
     };
 
     const remove = (index: number) => {
-      const currentFields: ArrayField[] = form
-        .getValues(inputName)
-        .map((value: string) => ({
-          id: nanoid(),
-          value,
-        }));
-      const newFields = currentFields.filter((_, i) => i !== index);
+      const newFields = fields.filter((_, i) => i !== index);
       setFields(newFields);
       updateFormValue(newFields);
     };
@@ -118,54 +108,44 @@ const ArrayInput = React.memo(
                 <div className="flex items-center gap-3">
                   <SortableDragHandle
                     variant="outline"
-                    size="icon"
+                    size={thinInputs ? 'icon-xs' : 'icon-sm'}
                     disabled={disabled}
-                    className={cn('shrink-0 size-8', thinInputs && 'size-7')}
                   >
                     <GripVertical className="size-4" aria-hidden="true" />
                   </SortableDragHandle>
 
-                  <FormField
-                    control={form.control}
-                    name={`${inputName}.${index}`}
-                    render={() => (
-                      <FormItem className="grow">
-                        <FormControl>
-                          {customInputNode ? (
-                            customInputNode(
-                              (value) => updateFieldValue(index, value),
-                              field.value as string,
-                              disabled,
-                            )
-                          ) : (
-                            <Input
-                              thin={thinInputs}
-                              value={field.value as string}
-                              onChange={(e) =>
-                                updateFieldValue(index, e.target.value)
-                              }
-                              disabled={disabled}
-                              className="grow"
-                            />
-                          )}
-                        </FormControl>
-                      </FormItem>
+                  <div className="grow">
+                    {customInputNode ? (
+                      customInputNode(
+                        (value) => updateFieldValue(index, value),
+                        field.value,
+                        disabled,
+                      )
+                    ) : (
+                      <Input
+                        size={thinInputs ? 'sm' : 'default'}
+                        value={field.value}
+                        onChange={(e) =>
+                          updateFieldValue(index, e.target.value)
+                        }
+                        disabled={disabled}
+                        className={cn('grow', thinInputs && 'h-7 px-2')}
+                      />
                     )}
-                  />
+                  </div>
 
                   {showRemoveButton && (
                     <Button
                       type="button"
                       variant="outline"
-                      size="icon"
+                      size={thinInputs ? 'icon-xs' : 'icon-sm'}
                       disabled={disabled}
-                      className={cn('shrink-0 size-8', thinInputs && 'size-7')}
                       onClick={() => {
                         remove(index);
                       }}
                     >
                       <TrashIcon
-                        className="size-4 text-destructive"
+                        className="size-4 text-danger-11"
                         aria-hidden="true"
                       />
                       <span className="sr-only">{t('Remove')}</span>

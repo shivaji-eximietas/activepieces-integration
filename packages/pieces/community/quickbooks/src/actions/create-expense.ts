@@ -1,7 +1,12 @@
-import { Property, createAction, OAuth2PropertyValue } from '@activepieces/pieces-framework';
-import { HttpMethod, httpClient } from '@activepieces/pieces-common';
+import {
+	MarkdownVariant,
+	Property,
+	createAction,
+	OAuth2PropertyValue,
+} from '@activepieces/pieces-framework';
+import { HttpMethod } from '@activepieces/pieces-common';
 import { quickbooksAuth } from '../lib/auth';
-import { quickbooksCommon, QuickbooksEntityResponse } from '../lib/common';
+import { quickbooksApiCall, quickbooksQuery, QuickbooksEntityResponse } from '../lib/common';
 import {
 	QuickbooksAccount,
 	QuickbooksVendor,
@@ -12,19 +17,43 @@ import {
 export const createExpenseAction = createAction({
 	auth: quickbooksAuth,
 	name: 'create_expense',
+	classification: 'WRITE',
 	displayName: 'Create Expense',
-	description: 'Creates an expense transaction (purchase) in QuickBooks.',
+	description: 'Records money spent from a bank or credit card account.',
 	audience: 'both',
 	aiMetadata: {
 		description: 'Record a new expense (purchase) paid from a chosen bank or credit-card account, with one or more account-based line items (each needs an amount and an expense account Id) and a payment type of cash, check, or credit card. Optionally attach a payee/vendor, payment date, and memo. Not idempotent: each call creates a new purchase, so guard against duplicates.',
 		idempotent: false,
 	},
+	propertyGroups: [
+		{
+			key: 'payment',
+			display: 'section',
+			label: 'Payment',
+			icon: 'send',
+			props: ['paymentType', 'accountRef', 'entityRef'],
+		},
+		{
+			key: 'lines',
+			display: 'section',
+			label: 'Categories',
+			icon: 'tag',
+			props: ['lines_info', 'lineItems'],
+		},
+		{
+			key: 'details',
+			display: 'section',
+			label: 'Details',
+			icon: 'calendar',
+			props: ['txnDate', 'privateNote'],
+		},
+	],
 	props: {
 		accountRef: Property.Dropdown({
 			auth: quickbooksAuth,
 
-			displayName: 'Bank/Credit Card Account',
-			description: 'The account from which the expense was paid.',
+			displayName: 'Paid From Account',
+			description: 'The bank or credit card account the money came from.',
 			required: true,
 			refreshers: [],
 			options: async ({ auth }) => {
@@ -35,27 +64,23 @@ export const createExpenseAction = createAction({
 
 				const companyId = props?.['companyId'];
 
-				const apiUrl = quickbooksCommon.getApiUrl(companyId);
 				const query = `SELECT Id, Name, AccountType FROM Account STARTPOSITION 1 MAXRESULTS 1000`;
-				const response = await httpClient.sendRequest<QuickbooksEntityResponse<QuickbooksAccount>>({
-					method: HttpMethod.GET,
-					url: `${apiUrl}/query`,
-					queryParams: { query: query, minorversion: '70' },
-					headers: {
-						Authorization: `Bearer ${access_token}`,
-						Accept: 'application/json',
-					},
+				// https://developer.intuit.com/app/developer/qbo/docs/api/accounting/all-entities/account#query-an-account
+				const response = await quickbooksQuery<QuickbooksEntityResponse<QuickbooksAccount>>({
+					accessToken: access_token,
+					companyId,
+					query,
 				});
 
-				if (response.body.Fault) {
+				if (response.Fault) {
 					throw new Error(
-						`QuickBooks API Error fetching accounts: ${response.body.Fault.Error.map(
+						`QuickBooks API Error fetching accounts: ${response.Fault.Error.map(
 							(e: { Message: string }) => e.Message,
 						).join(', ')}`,
 					);
 				}
 
-				const accounts = response.body.QueryResponse?.['Account'] ?? [];
+				const accounts = response.QueryResponse?.['Account'] ?? [];
 				return {
 					disabled: false,
 					options: accounts.map((account) => ({
@@ -67,6 +92,8 @@ export const createExpenseAction = createAction({
 		}),
 		paymentType: Property.StaticDropdown({
 			displayName: 'Payment Type',
+			description: 'How the expense was paid.',
+			display: 'cards',
 			required: true,
 			options: {
 				options: [
@@ -80,8 +107,8 @@ export const createExpenseAction = createAction({
 		entityRef: Property.Dropdown({
 			auth: quickbooksAuth,
 
-			displayName: 'Payee (Vendor)',
-			description: 'Optional - The vendor the expense was paid to.',
+			displayName: 'Payee',
+			description: 'The vendor that was paid.',
 			required: false,
 			refreshers: [],
 			options: async ({ auth }) => {
@@ -91,27 +118,23 @@ export const createExpenseAction = createAction({
 				const { access_token, props } = auth as OAuth2PropertyValue;
 
 				const companyId = props?.['companyId'];
-				const apiUrl = quickbooksCommon.getApiUrl(companyId);
 				const query = `SELECT Id, DisplayName FROM Vendor STARTPOSITION 1 MAXRESULTS 1000`;
-				const response = await httpClient.sendRequest<QuickbooksEntityResponse<QuickbooksVendor>>({
-					method: HttpMethod.GET,
-					url: `${apiUrl}/query`,
-					queryParams: { query: query, minorversion: '70' },
-					headers: {
-						Authorization: `Bearer ${access_token}`,
-						Accept: 'application/json',
-					},
+				// https://developer.intuit.com/app/developer/qbo/docs/api/accounting/all-entities/vendor#query-a-vendor
+				const response = await quickbooksQuery<QuickbooksEntityResponse<QuickbooksVendor>>({
+					accessToken: access_token,
+					companyId,
+					query,
 				});
 
-				if (response.body.Fault) {
+				if (response.Fault) {
 					throw new Error(
-						`QuickBooks API Error fetching vendors: ${response.body.Fault.Error.map(
+						`QuickBooks API Error fetching vendors: ${response.Fault.Error.map(
 							(e: { Message: string }) => e.Message,
 						).join(', ')}`,
 					);
 				}
 
-				const vendors = response.body.QueryResponse?.['Vendor'] ?? [];
+				const vendors = response.QueryResponse?.['Vendor'] ?? [];
 				return {
 					disabled: false,
 					options: vendors.map((vendor) => ({
@@ -123,14 +146,16 @@ export const createExpenseAction = createAction({
 		}),
 		txnDate: Property.DateTime({
 			displayName: 'Payment Date',
-			description: 'The date the expense occurred.',
-			required: false, // Defaults to today if empty
+			description: 'Empty: today.',
+			required: false,
 		}),
-		// Line items for the expense details
+		lines_info: Property.MarkDown({
+			value: "Get each line's Expense Account ID from Find Account (type Expense).",
+			variant: MarkdownVariant.INFO,
+		}),
 		lineItems: Property.Array({
 			displayName: 'Line Items',
-			description:
-				'Details of the expense (e.g., categories or items purchased). At least one line is required.',
+			description: 'What the money was spent on, one line per expense category.',
 			required: true,
 			properties: {
 				amount: Property.Number({
@@ -155,15 +180,14 @@ export const createExpenseAction = createAction({
 					defaultValue: 'AccountBasedExpenseLineDetail',
 				}),
 				expenseAccountId: Property.ShortText({
-					displayName: 'Expense Category/Account ID',
-					description:
-						'Enter the ID of the Expense Account. Required for AccountBasedExpenseLineDetail.',
+					displayName: 'Expense Account ID',
+					description: 'The ID of the expense account for this line.',
 					required: true,
 				}),
 			},
 		}),
 		privateNote: Property.LongText({
-			displayName: 'Memo (Private Note)',
+			displayName: 'Private Memo',
 			description: 'Internal note about the expense.',
 			required: false,
 		}),
@@ -171,9 +195,8 @@ export const createExpenseAction = createAction({
 
 	async run(context) {
 		const { access_token } = context.auth;
-		const companyId = context.auth.props?.['companyId'];
+		const companyId = context.auth.props?.['companyId'] as string;
 
-		const apiUrl = quickbooksCommon.getApiUrl(companyId as string);
 		const props = context.propsValue;
 
 		const lines = (props['lineItems'] as any[]).map((line) => {
@@ -184,9 +207,7 @@ export const createExpenseAction = createAction({
 			};
 			if (line['detailType'] === 'AccountBasedExpenseLineDetail') {
 				if (!line['expenseAccountId']) {
-					throw new Error(
-						'Expense Category/Account ID is required for Account Based Expense Line Detail.',
-					);
+					throw new Error('Expense Account ID is required on each line.');
 				}
 				detail.AccountBasedExpenseLineDetail = {
 					AccountRef: { value: line['expenseAccountId'] },
@@ -208,32 +229,27 @@ export const createExpenseAction = createAction({
 			...(props['privateNote'] && { PrivateNote: props['privateNote'] }),
 		};
 
-		const endpoint = 'purchase';
-
-		const response = await httpClient.sendRequest<{
+		// https://developer.intuit.com/app/developer/qbo/docs/api/accounting/all-entities/purchase#create-a-purchase
+		const response = await quickbooksApiCall<{
 			Purchase: QuickbooksPurchase;
 			time: string;
 			Fault?: { Error: { Message: string; Detail?: string; code: string }[]; type: string };
 		}>({
+			accessToken: access_token,
+			companyId,
 			method: HttpMethod.POST,
-			url: `${apiUrl}/${endpoint}`,
-			queryParams: { minorversion: '70' },
-			headers: {
-				Authorization: `Bearer ${access_token}`,
-				Accept: 'application/json',
-				'Content-Type': 'application/json',
-			},
+			resourceUri: '/purchase',
 			body: expensePayload,
 		});
 
-		if (response.body.Fault) {
+		if (response.Fault) {
 			throw new Error(
-				`QuickBooks API Error creating expense: ${response.body.Fault.Error.map(
+				`QuickBooks API Error creating expense: ${response.Fault.Error.map(
 					(e: any) => e.Message,
-				).join(', ')} - Detail: ${response.body.Fault.Error.map((e: any) => e.Detail).join(', ')}`,
+				).join(', ')} - Detail: ${response.Fault.Error.map((e: any) => e.Detail).join(', ')}`,
 			);
 		}
 
-		return response.body.Purchase;
+		return response.Purchase;
 	},
 });

@@ -1,22 +1,21 @@
-import { Redis } from 'ioredis'
-import { setupTestEnvironment, teardownTestEnvironment } from '../../../helpers/test-setup'
-import { apId, DefaultProjectRole, PiecesFilterType, PieceType, ProjectRole } from '@activepieces/shared'
+import { apId, ProjectRole } from '@activepieces/core-utils'
+import { safeHttp } from '@activepieces/server-utils'
+import { DefaultProjectRole, PieceSelectionMode, PiecesFilterType, ProjectType } from '@activepieces/shared'
 import { FastifyInstance } from 'fastify'
 import { StatusCodes } from 'http-status-codes'
+import { Redis } from 'ioredis'
 import { databaseConnection } from '../../../../src/app/database/database-connection'
 import { getProjectConcurrencyPoolKey } from '../../../../src/app/database/redis/keys'
 import { distributedStore, redisConnections } from '../../../../src/app/database/redis-connections'
 import { generateMockExternalToken } from '../../../helpers/auth'
 import { db } from '../../../helpers/db'
 import {
-    createMockPieceMetadata,
-    createMockPieceTag,
     createMockProject,
     createMockSigningKey,
-    createMockTag,
     mockAndSaveBasicSetup,
     mockBasicUser,
 } from '../../../helpers/mocks'
+import { setupTestEnvironment, teardownTestEnvironment } from '../../../helpers/test-setup'
 
 async function deleteKeysByPattern(redis: Redis, pattern: string): Promise<void> {
     const stream = redis.scanStream({ match: pattern, count: 100 })
@@ -85,6 +84,38 @@ describe('Managed Authentication API', () => {
             expect(responseBody?.token).toBeDefined()
         })
 
+        it('never asks ZeroBounce about a managed-auth sign-up, since the platform vouches for it', async () => {
+            const { mockPlatform } = await mockAndSaveBasicSetup()
+            const mockSigningKey = createMockSigningKey({
+                platformId: mockPlatform.id,
+            })
+            await db.save('signing_key', mockSigningKey)
+            const { mockExternalToken } = generateMockExternalToken({
+                platformId: mockPlatform.id,
+                signingKeyId: mockSigningKey.id,
+            })
+            process.env.AP_ZEROBOUNCE_API_KEY = 'test-api-key'
+            const answer = vi.spyOn(safeHttp.axios, 'get')
+
+            try {
+                const response = await app?.inject({
+                    method: 'POST',
+                    url: '/api/v1/managed-authn/external-token',
+                    body: {
+                        externalAccessToken: mockExternalToken,
+                    },
+                })
+
+                expect(response?.statusCode).toBe(StatusCodes.OK)
+                expect(response?.json()?.verified).toBe(true)
+                expect(answer).not.toHaveBeenCalled()
+            }
+            finally {
+                delete process.env.AP_ZEROBOUNCE_API_KEY
+                answer.mockRestore()
+            }
+        })
+
         it('Creates new project', async () => {
             // arrange
             const { mockPlatform } = await mockAndSaveBasicSetup()
@@ -115,8 +146,8 @@ describe('Managed Authentication API', () => {
             expect(response?.statusCode).toBe(StatusCodes.OK)
 
             const generatedProject = await db.findOneBy('project', {
-                    id: responseBody?.projectId,
-                })
+                id: responseBody?.projectId,
+            })
 
             expect(generatedProject?.displayName).toBe(
                 mockExternalTokenPayload.externalProjectId,
@@ -128,39 +159,80 @@ describe('Managed Authentication API', () => {
             )
         })
 
-        it('Sync Pieces when exchanging external token', async () => {
+        it('Assigns the named piece set matching the first tag when exchanging external token', async () => {
             // arrange
-            const { mockPlatform } = await mockAndSaveBasicSetup()
-
-            const mockPieceMetadata1 = createMockPieceMetadata({
-                name: '@ap/a',
-                version: '0.0.1',
-                pieceType: PieceType.OFFICIAL,
+            const { mockPlatform } = await mockAndSaveBasicSetup({
+                plan: { managePiecesEnabled: true },
             })
-            await db.save('piece_metadata', mockPieceMetadata1)
-
-            const mockTag = createMockTag({
-                id: apId(),
-                platformId: mockPlatform.id,
-                name: 'free',
-            })
-
-            await db.save('tag', mockTag)
-
-
-            const mockPieceTag = createMockPieceTag({
-                platformId: mockPlatform.id,
-                tagId: mockTag.id,
-                pieceName: '@ap/a',
-            })
-
-            await db.save('piece_tag', mockPieceTag)
-
 
             const mockSigningKey = createMockSigningKey({
                 platformId: mockPlatform.id,
             })
             await db.save('signing_key', mockSigningKey)
+
+            // A tag maps to a named piece set (key = tag name), created by the backfill migration.
+            const tagSet = {
+                id: apId(),
+                created: new Date().toISOString(),
+                updated: new Date().toISOString(),
+                platformId: mockPlatform.id,
+                name: 'free',
+                key: 'free',
+                isDefault: false,
+                generatedForProjectId: null,
+                config: { pieces: { mode: PieceSelectionMode.EXCLUDE_ALL, exceptions: ['@ap/a'] }, selectedActions: {}, selectedTriggers: {} },
+            }
+            await db.save('piece_set', tagSet)
+
+            const { mockExternalToken } = generateMockExternalToken({
+                platformId: mockPlatform.id,
+                signingKeyId: mockSigningKey.id,
+                pieces: {
+                    filterType: PiecesFilterType.ALLOWED,
+                    // Only the first tag is honored; the second is ignored.
+                    tags: ['free', 'ignored-second-tag'],
+                },
+            })
+
+            // act
+            const response = await app?.inject({
+                method: 'POST',
+                url: '/api/v1/managed-authn/external-token',
+                body: {
+                    externalAccessToken: mockExternalToken,
+                },
+            })
+
+            // assert
+            const responseBody = response?.json()
+
+            expect(response?.statusCode).toBe(StatusCodes.OK)
+
+            const project = await db.findOneBy<{ pieceSetId: string }>('project', { id: responseBody?.projectId })
+            expect(project?.pieceSetId).toBe(tagSet.id)
+        })
+
+        it('Assigns the named piece set even when managePiecesEnabled is false (flag gates management, not enforcement)', async () => {
+            // arrange — mocks default managePiecesEnabled to false
+            const { mockPlatform } = await mockAndSaveBasicSetup()
+
+            const mockSigningKey = createMockSigningKey({
+                platformId: mockPlatform.id,
+            })
+            await db.save('signing_key', mockSigningKey)
+
+            const tagSet = {
+                id: apId(),
+                created: new Date().toISOString(),
+                updated: new Date().toISOString(),
+                platformId: mockPlatform.id,
+                name: 'free',
+                key: 'free',
+                isDefault: false,
+                generatedForProjectId: null,
+                config: { pieces: { mode: PieceSelectionMode.EXCLUDE_ALL, exceptions: ['@ap/a'] }, selectedActions: {}, selectedTriggers: {} },
+            }
+            await db.save('piece_set', tagSet)
 
             const { mockExternalToken } = generateMockExternalToken({
                 platformId: mockPlatform.id,
@@ -185,10 +257,56 @@ describe('Managed Authentication API', () => {
 
             expect(response?.statusCode).toBe(StatusCodes.OK)
 
-            const generatedProject = await db.findOneBy('project_plan', { projectId: responseBody?.projectId })
+            const project = await db.findOneBy<{ pieceSetId: string }>('project', { id: responseBody?.projectId })
+            expect(project?.pieceSetId).toBe(tagSet.id)
+        })
 
-            expect(generatedProject?.piecesFilterType).toBe('ALLOWED')
-            expect(generatedProject?.pieces).toStrictEqual(['@ap/a'])
+        it('Assigns the named piece set referenced by a v4 token pieceSet field', async () => {
+            // arrange
+            const { mockPlatform } = await mockAndSaveBasicSetup({
+                plan: { managePiecesEnabled: true },
+            })
+
+            const mockSigningKey = createMockSigningKey({
+                platformId: mockPlatform.id,
+            })
+            await db.save('signing_key', mockSigningKey)
+
+            const namedSet = {
+                id: apId(),
+                created: new Date().toISOString(),
+                updated: new Date().toISOString(),
+                platformId: mockPlatform.id,
+                name: 'premium',
+                key: 'premium',
+                isDefault: false,
+                generatedForProjectId: null,
+                config: { pieces: { mode: PieceSelectionMode.EXCLUDE_ALL, exceptions: ['@ap/a'] }, selectedActions: {}, selectedTriggers: {} },
+            }
+            await db.save('piece_set', namedSet)
+
+            const { mockExternalToken } = generateMockExternalToken({
+                platformId: mockPlatform.id,
+                signingKeyId: mockSigningKey.id,
+                pieceSetKey: 'premium',
+            })
+
+            // act
+            const response = await app?.inject({
+                method: 'POST',
+                url: '/api/v1/managed-authn/external-token',
+                body: {
+                    externalAccessToken: mockExternalToken,
+                },
+            })
+
+            // assert
+            const responseBody = response?.json()
+
+            expect(response?.statusCode).toBe(StatusCodes.OK)
+
+            const project = await db.findOneBy<{ pieceSetId: string }>('project', { id: responseBody?.projectId })
+            expect(project?.pieceSetId).toBe(namedSet.id)
         })
 
         it('Adds new user as a member in new project', async () => {
@@ -224,9 +342,9 @@ describe('Managed Authentication API', () => {
             expect(response?.statusCode).toBe(StatusCodes.OK)
 
             const generatedProjectMember = await db.findOneBy('project_member', {
-                    projectId: responseBody?.projectId,
-                    userId: responseBody?.id,
-                })
+                projectId: responseBody?.projectId,
+                userId: responseBody?.id,
+            })
 
             expect(generatedProjectMember?.projectId).toBe(responseBody?.projectId)
             expect(generatedProjectMember?.userId).toBe(responseBody?.id)
@@ -345,6 +463,30 @@ describe('Managed Authentication API', () => {
             expect(responseBody?.params?.message).toBe(
                 `signing key not found signingKeyId=${nonExistentSigningKeyId}`,
             )
+        })
+
+        it('Does not add embedded users to default projects or give them a personal project', async () => {
+            const { mockPlatform, mockProject } = await mockAndSaveBasicSetup({
+                plan: { projectRolesEnabled: true },
+                project: { type: ProjectType.TEAM },
+            })
+            await db.update('platform', mockPlatform.id, { autoCreatePersonalProjects: true })
+            await db.update('project', mockProject.id, { isDefault: true })
+            const mockSigningKey = createMockSigningKey({ platformId: mockPlatform.id })
+            await db.save('signing_key', mockSigningKey)
+            const { mockExternalToken } = generateMockExternalToken({ platformId: mockPlatform.id, signingKeyId: mockSigningKey.id })
+
+            const response = await app?.inject({
+                method: 'POST',
+                url: '/api/v1/managed-authn/external-token',
+                body: { externalAccessToken: mockExternalToken },
+            })
+
+            expect(response?.statusCode).toBe(StatusCodes.OK)
+            const userId = response?.json().id
+            const memberships = await db.findBy<{ projectId: string }>('project_member', { userId })
+            expect(memberships.map((membership) => membership.projectId)).not.toContain(mockProject.id)
+            expect(await db.findBy('project', { ownerId: userId, type: ProjectType.PERSONAL })).toStrictEqual([])
         })
     })
 

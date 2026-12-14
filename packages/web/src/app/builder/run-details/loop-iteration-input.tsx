@@ -1,4 +1,9 @@
-import { FlowActionType, flowStructureUtil, isNil } from '@activepieces/shared';
+import { isNil } from '@activepieces/core-utils';
+import {
+  FlowActionType,
+  StepOutput,
+  StepOutputStatus,
+} from '@activepieces/shared';
 import { t } from 'i18next';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -10,25 +15,19 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { flowRunUtils } from '@/features/flow-runs';
+import { statusColors } from '@/lib/status-colors';
+import { cn } from '@/lib/utils';
 
 import { useBuilderStateContext } from '../builder-hooks';
 
+import { useStepOutputInRun } from './use-step-output-in-run';
+
 const LoopIterationInput = ({ stepName }: { stepName: string }) => {
-  const [setLoopIndex, currentIndex, run, flowVersion, loopsIndexes, stepType] =
-    useBuilderStateContext((state) => [
-      state.setLoopIndex,
-      state.loopsIndexes[stepName] ?? 0,
-      state.run,
-      state.flowVersion,
-      state.loopsIndexes,
-      flowStructureUtil.getStep(stepName, state.flowVersion.trigger)?.type,
-    ]);
-  const stepOutput = useMemo(() => {
-    return run && run.steps
-      ? flowRunUtils.extractStepOutput(stepName, loopsIndexes, run.steps)
-      : null;
-  }, [run, stepName, loopsIndexes, flowVersion.trigger]);
+  const [setLoopIndex, currentIndex] = useBuilderStateContext((state) => [
+    state.setLoopIndex,
+    state.loopsIndexes[stepName] ?? 0,
+  ]);
+  const { stepOutput, steps } = useStepOutputInRun(stepName);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const [isAnimating, setIsAnimating] = useState(false);
@@ -45,22 +44,31 @@ const LoopIterationInput = ({ stepName }: { stepName: string }) => {
     }
   }, [currentIndex]);
 
-  const totalIterations =
-    stepOutput &&
-    stepOutput.output &&
-    stepOutput.type === FlowActionType.LOOP_ON_ITEMS
-      ? stepOutput.output.iterations.length
-      : 0;
+  const iterationStatuses = useMemo<StepOutputStatus[]>(() => {
+    if (
+      !stepOutput ||
+      stepOutput.type !== FlowActionType.LOOP_ON_ITEMS ||
+      !stepOutput.output
+    ) {
+      return [];
+    }
+    return stepOutput.output.iterations.map(getIterationStatus);
+  }, [stepOutput]);
+  const totalIterations = iterationStatuses.length;
+  const displayedIndex = Math.min(
+    currentIndex,
+    Math.max(totalIterations - 1, 0),
+  );
 
   function onChange(value: string) {
     const parsedValue = Math.max(
       1,
       Math.min(parseInt(value) ?? 1, totalIterations),
     );
-    setLoopIndex(stepName, parsedValue - 1);
+    setLoopIndex({ stepName, index: parsedValue - 1, steps: steps ?? {} });
   }
 
-  if (isNil(run) || stepType !== FlowActionType.LOOP_ON_ITEMS) {
+  if (totalIterations === 0) {
     return <></>;
   }
 
@@ -70,17 +78,19 @@ const LoopIterationInput = ({ stepName }: { stepName: string }) => {
         <LoopIterationInputButton
           onChange={onChange}
           isIncreasing={true}
-          currentIndex={currentIndex}
+          currentIndex={displayedIndex}
         />
         <Tooltip>
           <TooltipTrigger>
             <Input
               ref={inputRef}
-              className={`py-2 w-[35px] px-0 h-[35px] animate-in fade-in bg-background border-solid rounded-md text-center !text-xs transition-all duration-300 ease-in-out ${
-                isAnimating ? 'border-2 border-primary' : 'border border-border'
+              className={`py-2 w-[35px] px-0 h-[35px] animate-in fade-in bg-gray-1 border-solid rounded-md text-center !text-xs transition-all duration-300 ${
+                isAnimating
+                  ? 'border-2 border-accent-9'
+                  : 'border border-gray-6'
               }`}
               type="number"
-              value={currentIndex + 1}
+              value={displayedIndex + 1}
               min={1}
               max={totalIterations}
               onClick={(e) => {
@@ -103,15 +113,45 @@ const LoopIterationInput = ({ stepName }: { stepName: string }) => {
           <TooltipContent side="left">
             {t(
               'Show child steps output on round ({iteration}/{totalIterations})',
-              { iteration: currentIndex + 1, totalIterations },
+              { iteration: displayedIndex + 1, totalIterations },
             )}
           </TooltipContent>
         </Tooltip>
         <LoopIterationInputButton
           onChange={onChange}
           isIncreasing={false}
-          currentIndex={currentIndex}
+          currentIndex={displayedIndex}
         />
+        {totalIterations > 1 && (
+          <div className="mt-1 flex max-h-[120px] w-9 flex-wrap content-start justify-center gap-0.5 overflow-y-auto">
+            {iterationStatuses.map((status, index) => (
+              <Tooltip key={index}>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={t('Iteration {index}', { index: index + 1 })}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setLoopIndex({ stepName, index, steps: steps ?? {} });
+                    }}
+                    className={cn(
+                      'size-2.5 shrink-0 rounded-full border border-gray-1 transition-transform hover:scale-125',
+                      getIterationDotClassName(status),
+                      index === displayedIndex &&
+                        'ring-1 ring-accent-9 ring-offset-1',
+                    )}
+                  />
+                </TooltipTrigger>
+                <TooltipContent side="left">
+                  {`${t('Iteration {index}', {
+                    index: index + 1,
+                  })} · ${getIterationStatusLabel(status)}`}
+                </TooltipContent>
+              </Tooltip>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -119,6 +159,46 @@ const LoopIterationInput = ({ stepName }: { stepName: string }) => {
 
 LoopIterationInput.displayName = 'LoopIterationInput';
 export { LoopIterationInput };
+
+function getIterationStatus(
+  iteration: Record<string, StepOutput>,
+): StepOutputStatus {
+  const statuses = Object.values(iteration).map(
+    (stepOutput) => stepOutput.status,
+  );
+  if (statuses.includes(StepOutputStatus.FAILED)) {
+    return StepOutputStatus.FAILED;
+  }
+  if (statuses.includes(StepOutputStatus.RUNNING)) {
+    return StepOutputStatus.RUNNING;
+  }
+  if (statuses.includes(StepOutputStatus.PAUSED)) {
+    return StepOutputStatus.PAUSED;
+  }
+  return StepOutputStatus.SUCCEEDED;
+}
+
+function getIterationDotClassName(status: StepOutputStatus): string {
+  return cn(
+    statusColors.of(status).dot,
+    status === StepOutputStatus.RUNNING && 'animate-pulse',
+  );
+}
+
+function getIterationStatusLabel(status: StepOutputStatus): string {
+  switch (status) {
+    case StepOutputStatus.FAILED:
+      return t('Failed');
+    case StepOutputStatus.RUNNING:
+      return t('Running');
+    case StepOutputStatus.PAUSED:
+      return t('Paused');
+    case StepOutputStatus.STOPPED:
+      return t('Stopped');
+    default:
+      return t('Succeeded');
+  }
+}
 
 const LoopIterationInputButton = ({
   onChange,
@@ -137,7 +217,7 @@ const LoopIterationInputButton = ({
         e.stopPropagation();
         onChange((currentIndex + (isIncreasing ? 2 : 0)).toString());
       }}
-      className="hover:bg-builder-background size-6"
+      className="hover:bg-gray-2 size-6"
       size="icon"
     >
       {isIncreasing ? (

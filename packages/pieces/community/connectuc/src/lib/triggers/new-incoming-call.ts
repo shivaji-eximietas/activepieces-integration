@@ -6,6 +6,7 @@ import { domainProp, usersProp } from '../common/props';
 export const newIncomingCall = createTrigger({
     auth: connectucAuth,
     name: 'newIncomingCall',
+    classification: 'READ',
     displayName: 'New Incoming Call',
     description: 'Triggers when a new incoming call is received',
     aiMetadata: {
@@ -15,8 +16,8 @@ export const newIncomingCall = createTrigger({
         domain: domainProp(),
         users: usersProp(),
         status: Property.StaticDropdown({
-            displayName: 'Status',
-            description: 'Filter by call status',
+            displayName: 'Call Status',
+            description: 'Fire on ringing, on answer, or both.',
             required: false,
             options: {
                 options: [

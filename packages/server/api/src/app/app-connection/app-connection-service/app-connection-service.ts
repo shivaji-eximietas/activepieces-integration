@@ -1,51 +1,15 @@
-import {
-    ActivepiecesError,
-    ApEdition,
-    ApEnvironment,
-    apId,
-    AppConnection,
-    AppConnectionId,
-    AppConnectionOwners,
-    AppConnectionScope,
-    AppConnectionStatus,
-    AppConnectionType,
-    AppConnectionValue,
-    AppConnectionWithoutSensitiveData,
-    ConnectionState,
-    Cursor,
-    EngineResponse,
-    EngineResponseStatus,
-    ErrorCode,
-    ExecuteValidateAuthResponse,
-    isNil,
-    MAX_PLATFORM_APP_CONNECTION_OWNERS,
-    Metadata,
-    OAuth2GrantType,
-    PlatformAppConnectionOwner,
-    PlatformAppConnectionOwnersResponse,
-    PlatformAppConnectionProjectInfo,
-    PlatformAppConnectionsListItem,
-    PlatformId,
-    PlatformRole,
-    ProjectId,
-    SeekPage,
-    spreadIfDefined,
-    unique,
-    UpsertAppConnectionRequestBody,
-    User,
-    UserId,
-    UserIdentity,
-    UserWithMetaInformation,
-    WorkerJobType,
-} from '@activepieces/shared'
+import { ActivepiecesError, apId, Cursor, ErrorCode, FlowId, isNil, Metadata, PlatformId, ProjectId, SeekPage, spreadIfDefined, tryCatch, tryCatchSync, unique, UserId } from '@activepieces/core-utils'
+import { PieceMetadata } from '@activepieces/pieces-framework'
+import { ApEdition, ApEnvironment, AppConnection, AppConnectionId, AppConnectionOwners, AppConnectionScope, AppConnectionStatus, AppConnectionType, AppConnectionValue, AppConnectionWithoutSensitiveData, ConnectionState, EngineResponse, EngineResponseStatus, ExecuteResolveConnectionIdentifierResponse, ExecuteValidateAuthResponse, MAX_PLATFORM_APP_CONNECTION_OWNERS, OAuth2GrantType, PlatformAppConnectionOwner, PlatformAppConnectionOwnersResponse, PlatformAppConnectionProjectInfo, PlatformAppConnectionsListItem, PlatformRole, UpsertAppConnectionRequestBody, WorkerJobType } from '@activepieces/shared'
 import { FastifyBaseLogger } from 'fastify'
 import semver from 'semver'
-import { ArrayContains, Equal, FindOperator, FindOptionsWhere, ILike, In } from 'typeorm'
+import { ArrayContains, FindOperator, FindOptionsWhere, ILike, In } from 'typeorm'
 import { repoFactory } from '../../core/db/repo-factory'
 import { projectMemberService } from '../../ee/projects/project-members/project-member.service'
 import { containsSecretManagerReference, secretManagersService } from '../../ee/secret-managers/secret-managers.service'
 import { flowService } from '../../flows/flow/flow.service'
 import { encryptUtils } from '../../helper/encryption'
+import { jwtUtils } from '../../helper/jwt-utils'
 import { buildPaginator } from '../../helper/pagination/build-paginator'
 import { paginationHelper } from '../../helper/pagination/pagination-utils'
 import { system } from '../../helper/system/system'
@@ -55,13 +19,14 @@ import {
     pieceMetadataService,
 } from '../../pieces/metadata/piece-metadata-service'
 import { projectRepo } from '../../project/project-service'
-import { userService } from '../../user/user-service'
+import { mapToUserWithMetaInformation, userService } from '../../user/user-service'
 import { userInteractionWatcher } from '../../workers/user-interaction-watcher'
 import {
     AppConnectionEntity,
     AppConnectionSchema,
 } from '../app-connection.entity'
 import { appConnectionHandler } from './app-connection.handler'
+import { mergeConnectionMetadata } from './connection-metadata'
 import { oauth2Handler } from './oauth2'
 import { oauth2Util } from './oauth2/oauth2-util'
 export const appConnectionsRepo = repoFactory(AppConnectionEntity)
@@ -84,7 +49,7 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
                 ...(projectIds ? { projectIds: ArrayContains(projectIds) } : {}),
             })
             if (!isNil(existingForPlaceholder) && existingForPlaceholder.status !== AppConnectionStatus.MISSING) {
-                log.info({ connectionId: existingForPlaceholder.id, pieceName, platformId, existingStatus: existingForPlaceholder.status }, 'Placeholder upsert skipped — non-missing connection already exists')
+                log.info({ connection: { id: existingForPlaceholder.id }, piece: { name: pieceName }, platform: { id: platformId }, existingStatus: existingForPlaceholder.status }, 'Placeholder upsert skipped — non-missing connection already exists')
                 return this.removeSensitiveData(existingForPlaceholder)
             }
         }
@@ -109,6 +74,20 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
             ...(projectIds ? { projectIds: ArrayContains(projectIds) } : {}),
         })
 
+        const accountIdentifier = await resolveConnectionAccountIdentifier({
+            connectionType: type,
+            auth: validatedConnectionValue,
+            pieceName,
+            projectId: projectIds[0],
+            platformId,
+            log,
+        })
+        const connectionMetadata = mergeConnectionMetadata({
+            requestMetadata: metadata,
+            existingMetadata: existingConnection?.metadata,
+            accountIdentifier,
+        })
+
         const newId = existingConnection?.id ?? apId()
         const connection = {
             displayName,
@@ -122,7 +101,7 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
             scope,
             projectIds,
             platformId,
-            ...spreadIfDefined('metadata', metadata),
+            ...spreadIfDefined('metadata', connectionMetadata),
             ...spreadIfDefined('preSelectForNewProjects', preSelectForNewProjects),
             pieceVersion,
         }
@@ -135,7 +114,7 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
             ...(projectIds ? { projectIds: ArrayContains(projectIds) } : {}),
             scope,
         })
-        log.info({ connectionId: newId, pieceName, platformId, isNew: isNil(existingConnection) }, 'App connection upserted')
+        log.info({ connection: { id: newId }, piece: { name: pieceName }, platform: { id: platformId }, isNew: isNil(existingConnection) }, 'App connection upserted')
         return this.removeSensitiveData(updatedConnection)
     },
     async update(params: UpdateParams): Promise<AppConnectionWithoutSensitiveData> {
@@ -152,10 +131,23 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
             ...(projectIds ? { projectIds: ArrayContains(projectIds) } : {}),
         }
 
+        const existingConnection = await appConnectionsRepo().findOneBy(filter)
+        if (isNil(existingConnection)) {
+            throw new ActivepiecesError({
+                code: ErrorCode.ENTITY_NOT_FOUND,
+                params: { entityType: 'AppConnection', entityId: id },
+            })
+        }
+        const storedAccountIdentifier = existingConnection.metadata?.['accountIdentifier']
+
         await appConnectionsRepo().update(filter, {
             displayName: request.displayName,
             ...spreadIfDefined('projectIds', request.projectIds),
-            ...spreadIfDefined('metadata', request.metadata),
+            ...(isNil(request.metadata) ? {} : spreadIfDefined('metadata', mergeConnectionMetadata({
+                requestMetadata: request.metadata,
+                existingMetadata: existingConnection.metadata,
+                accountIdentifier: typeof storedAccountIdentifier === 'string' ? storedAccountIdentifier : undefined,
+            }))),
             ...spreadIfDefined('preSelectForNewProjects', request.preSelectForNewProjects),
         })
 
@@ -193,6 +185,15 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
         }
     },
 
+    async getOneWithoutValue({ projectId, platformId, externalId }: GetOneByName): Promise<AppConnectionWithoutSensitiveData | null> {
+        const connection = await appConnectionsRepo().findOneBy({
+            projectIds: ArrayContains([projectId]),
+            externalId,
+            platformId,
+        })
+        return isNil(connection) ? null : this.removeSensitiveData(connection)
+    },
+
     async getOneOrThrowWithoutValue(params: GetOneParams): Promise<AppConnectionWithoutSensitiveData> {
         const connectionById = await appConnectionsRepo().findOneBy({
             id: params.id,
@@ -211,6 +212,48 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
         return this.removeSensitiveData(connectionById)
     },
 
+    async getOnePublicOrThrow(params: GetOneParams): Promise<AppConnectionWithoutSensitiveData> {
+        const connection = await this.getOneOrThrowWithoutValue(params)
+        const flowIdsByExternalId = await fetchFlowIdsForConnections(log, [connection])
+        return {
+            ...connection,
+            flowIds: flowIdsByExternalId.get(connection.externalId) ?? [],
+        }
+    },
+
+    async revalidate({ id, projectId, platformId }: RevalidateParams): Promise<AppConnectionWithoutSensitiveData> {
+        const metadata = await this.getOneOrThrowWithoutValue({ id, projectId, platformId })
+        const connection = await appConnectionHandler(log).revalidateConnection({
+            id,
+            platformId,
+            projectId,
+            externalId: metadata.externalId,
+            validate: ({ pieceName, value }) => engineValidateAuth({ pieceName, projectId, platformId, auth: value }, log),
+            log,
+        })
+        if (isNil(connection)) {
+            throw new ActivepiecesError({
+                code: ErrorCode.ENTITY_NOT_FOUND,
+                params: { entityType: 'AppConnection', entityId: id },
+            })
+        }
+        return this.removeSensitiveData(connection)
+    },
+
+    async listConnectedPieces({ projectId, platformId, limit }: { projectId: ProjectId, platformId: PlatformId, limit: number }): Promise<{ pieceName: string, externalId: string }[]> {
+        return appConnectionsRepo().createQueryBuilder('connection')
+            .select('connection.pieceName', 'pieceName')
+            .addSelect('connection.externalId', 'externalId')
+            .distinctOn(['connection.pieceName'])
+            .where('connection.platformId = :platformId', { platformId })
+            .andWhere(':projectId = ANY(connection.projectIds)', { projectId })
+            .andWhere('connection.status = :status', { status: AppConnectionStatus.ACTIVE })
+            .orderBy('connection.pieceName', 'ASC')
+            .addOrderBy('connection.created', 'ASC')
+            .limit(limit)
+            .getRawMany()
+    },
+
     async getManyConnectionStates(params: GetManyParams): Promise<ConnectionState[]> {
         const connections = await appConnectionsRepo().find({
             where: {
@@ -225,19 +268,27 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
     },
 
     async replace(params: ReplaceParams): Promise<void> {
-        const { sourceAppConnectionId, targetAppConnectionId, projectId, platformId, userId } = params
+        const { sourceAppConnectionId, targetAppConnectionId, projectId, platformId, userId, applyToPublishedVersions, flowIds } = params
+        if (sourceAppConnectionId === targetAppConnectionId) {
+            throw new ActivepiecesError({
+                code: ErrorCode.VALIDATION,
+                params: {
+                    message: 'Cannot replace a connection with itself',
+                },
+            })
+        }
         const sourceAppConnection = await this.getOneOrThrowWithoutValue({
             id: sourceAppConnectionId,
             projectId,
             platformId,
         })
-        
+
         const targetAppConnection = await this.getOneOrThrowWithoutValue({
             id: targetAppConnectionId,
             projectId,
             platformId,
         })
-        
+
         if (sourceAppConnection.pieceName !== targetAppConnection.pieceName) {
             throw new ActivepiecesError({
                 code: ErrorCode.VALIDATION,
@@ -250,26 +301,28 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
         const flows = await flowService(log).list({
             projectIds: [projectId],
             cursorRequest: null,
-            limit: 1000,
             folderId: undefined,
             name: undefined,
             status: undefined,
-            connectionExternalIds: [sourceAppConnection.externalId],
+            flowIds,
         })
-
-        await appConnectionHandler(log).updateFlowsWithAppConnection(flows.data, {
+        if (flows.data.length !== unique(flowIds).length) {
+            throw new ActivepiecesError({
+                code: ErrorCode.VALIDATION,
+                params: {
+                    message: `Flows not found in this project: ${unique(flowIds).filter((flowId) => !flows.data.some((flow) => flow.id === flowId)).join(', ')}`,
+                },
+            })
+        }
+        await appConnectionHandler(log).replaceConnectionInFlows({
+            flows: flows.data,
             appConnection: sourceAppConnection,
             newAppConnection: targetAppConnection,
             userId,
-        })
-
-        log.info({ oldConnectionId: sourceAppConnectionId, newConnectionId: targetAppConnectionId, affectedFlows: flows.data.length }, 'App connection replaced')
-        await this.delete({
-            id: sourceAppConnection.id,
             platformId,
-            scope: sourceAppConnection.scope,
-            projectId,
+            applyToPublishedVersions,
         })
+        log.info({ oldConnectionId: sourceAppConnectionId, newConnectionId: targetAppConnectionId, affectedFlows: flows.data.length, applyToPublishedVersions }, 'App connection replaced')
     },
 
     async delete(params: DeleteParams): Promise<void> {
@@ -279,14 +332,14 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
             scope: params.scope,
             ...(params.projectId ? { projectIds: ArrayContains([params.projectId]) } : {}),
         })
-        log.info({ connectionId: params.id, platformId: params.platformId }, 'App connection deleted')
+        log.info({ connection: { id: params.id }, platform: { id: params.platformId } }, 'App connection deleted')
     },
 
     async list({
         projectId,
         projectIds,
         ownerIds,
-        pieceName,
+        pieceNames,
         cursorRequest,
         displayName,
         status,
@@ -311,8 +364,8 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
             ...spreadIfDefined('scope', scope),
             platformId,
         }
-        if (!isNil(pieceName)) {
-            querySelector.pieceName = Equal(pieceName)
+        if (!isNil(pieceNames)) {
+            querySelector.pieceName = In(pieceNames)
         }
         if (!isNil(displayName)) {
             querySelector.displayName = ILike(`%${displayName}%`)
@@ -372,11 +425,11 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
         log: FastifyBaseLogger,
     ): Promise<AppConnection | null> {
         const appConnection = await appConnectionHandler(log).decryptConnection(encryptedAppConnection)
-        if (!appConnectionHandler(log).needRefresh(appConnection, log)) {
+        if (!await appConnectionHandler(log).needRefresh(appConnection, log)) {
             return oauth2Util(log).removeRefreshTokenAndClientSecret(appConnection)
         }
 
-        const refreshedConnection = await appConnectionHandler(log).lockAndRefreshConnection({ projectId, externalId: appConnection.externalId, log })
+        const refreshedConnection = await appConnectionHandler(log).lockAndRefreshConnection({ platformId: appConnection.platformId, projectId, externalId: appConnection.externalId, log })
         if (isNil(refreshedConnection)) {
             return null
         }
@@ -417,7 +470,7 @@ export const appConnectionService = (log: FastifyBaseLogger) => ({
     async listForPlatform(params: ListForPlatformParams): Promise<SeekPage<PlatformAppConnectionsListItem>> {
         const service = appConnectionService(log)
         const page = await service.list({
-            pieceName: params.pieceName,
+            pieceNames: params.pieceNames,
             displayName: params.displayName,
             status: params.status,
             scope: params.scope,
@@ -491,6 +544,73 @@ async function assertProjectIds(projectIds: ProjectId[], platformId: string): Pr
         })
     }
 }
+// The generic path decodes the OIDC id_token / email claim from the token
+// response — this covers every provider that returns one (Google, Microsoft, …).
+// Anything provider-specific (Slack's workspace/user) lives in the piece's own
+// getConnectionIdentifier hook, resolved via the engine. Best-effort — never
+// throws, returns undefined on any miss.
+const resolveConnectionAccountIdentifier = async ({
+    connectionType,
+    auth,
+    pieceName,
+    projectId,
+    platformId,
+    log,
+}: {
+    connectionType: AppConnectionType
+    auth: AppConnectionValue
+    pieceName: string
+    projectId: ProjectId | undefined
+    platformId: string
+    log: FastifyBaseLogger
+}): Promise<string | undefined> => {
+    if (connectionType === AppConnectionType.NO_AUTH) {
+        return undefined
+    }
+    if (OAUTH_CONNECTION_TYPES.includes(connectionType)) {
+        const emailFromToken = emailFromTokenResponse('data' in auth ? auth.data : undefined)
+        if (!isNil(emailFromToken)) {
+            return emailFromToken
+        }
+    }
+    return engineResolveConnectionIdentifier({ pieceName, projectId, platformId, auth, connectionType }, log)
+}
+
+const OAUTH_CONNECTION_TYPES = [
+    AppConnectionType.OAUTH2,
+    AppConnectionType.CLOUD_OAUTH2,
+    AppConnectionType.PLATFORM_OAUTH2,
+]
+
+// OIDC providers expose the sign-in email under different claims: Google uses
+// `email`; Microsoft/Azure AD usually put it in `preferred_username` (the UPN)
+// or `upn`. Fall back to those, but only when they actually look like an email.
+const pickEmailClaim = (claims: Record<string, unknown> | undefined): string | undefined => {
+    if (isNil(claims)) {
+        return undefined
+    }
+    const directEmail = claims['email'] ?? claims['mail']
+    if (typeof directEmail === 'string' && directEmail.length > 0) {
+        return directEmail
+    }
+    return ['preferred_username', 'upn', 'unique_name']
+        .map((key) => claims[key])
+        .find((value): value is string => typeof value === 'string' && value.includes('@'))
+}
+
+const emailFromTokenResponse = (data: Record<string, unknown> | undefined): string | undefined => {
+    const emailFromData = pickEmailClaim(data)
+    if (!isNil(emailFromData)) {
+        return emailFromData
+    }
+    const idToken = data?.['id_token']
+    if (typeof idToken !== 'string') {
+        return undefined
+    }
+    const { data: decoded } = tryCatchSync(() => jwtUtils.decode<Record<string, unknown>>({ jwt: idToken }))
+    return pickEmailClaim(decoded?.payload)
+}
+
 const validateConnectionValue = async (
     params: ValidateConnectionValueParams,
     log: FastifyBaseLogger,
@@ -518,6 +638,7 @@ const validateConnectionValue = async (
                     authorizationMethod: value.authorization_method,
                     codeVerifier: value.code_challenge,
                     redirectUrl: value.redirect_url,
+                    resource: value.resource,
                 },
             })
         }
@@ -540,6 +661,7 @@ const validateConnectionValue = async (
                     clientId: value.client_id,
                     authorizationMethod: value.authorization_method,
                     codeVerifier: value.code_challenge,
+                    resource: value.resource,
                 },
             })
         }
@@ -566,6 +688,7 @@ const validateConnectionValue = async (
                     authorizationMethod: value.authorization_method,
                     codeVerifier: value.code_challenge,
                     scope: value.scope,
+                    resource: value.resource,
                 },
             })
             await engineValidateAuth({
@@ -579,6 +702,7 @@ const validateConnectionValue = async (
         case AppConnectionType.NO_AUTH:
             break
         case AppConnectionType.CUSTOM_AUTH:
+        case AppConnectionType.OIDC:
         case AppConnectionType.BASIC_AUTH:
         case AppConnectionType.SECRET_TEXT:
             await engineValidateAuth({
@@ -645,9 +769,66 @@ const engineValidateAuth = async (
     }
 }
 
+// The hook is a function, so it cannot survive metadata serialization — without
+// the flag Piece.metadata() derives from it, every OAuth connect would pay a
+// sandbox round-trip to ask a piece that has nothing to answer with.
+const declaresConnectionIdentifier = (auth: PieceMetadata['auth']): boolean => {
+    if (isNil(auth)) {
+        return false
+    }
+    return (Array.isArray(auth) ? auth : [auth]).some((single) => single.hasConnectionIdentifier === true)
+}
+
+// Unlike engineValidateAuth this is best-effort: resolving a display label must
+// never fail — or delay — the connection upsert, so any error/failure collapses
+// to undefined and the engine round-trip is capped by RESOLVE_IDENTIFIER_TIMEOUT_MS
+// (the watcher's own safety timeout is 5 minutes, far too long to block a Save on).
+const RESOLVE_IDENTIFIER_TIMEOUT_MS = 15000
+
+const engineResolveConnectionIdentifier = async (
+    params: EngineResolveConnectionIdentifierParams,
+    log: FastifyBaseLogger,
+): Promise<string | undefined> => {
+    const environment = system.getOrThrow(AppSystemProp.ENVIRONMENT)
+    if (environment === ApEnvironment.TESTING) {
+        return undefined
+    }
+    const { pieceName, auth, projectId, platformId, connectionType } = params
+    const { data: identifier } = await tryCatch(async () => {
+        const pieceMetadata = await pieceMetadataService(log).getOrThrow({
+            name: pieceName,
+            version: undefined,
+            platformId,
+        })
+        if (!declaresConnectionIdentifier(pieceMetadata.auth)) {
+            log.debug({ piece: { name: pieceName, version: pieceMetadata.version } }, 'Piece auth declares no getConnectionIdentifier, skipping engine round-trip')
+            return undefined
+        }
+        const enginePromise = userInteractionWatcher.submitAndWaitForResponse<EngineResponse<ExecuteResolveConnectionIdentifierResponse>>({
+            piece: await getPiecePackageWithoutArchive(log, platformId, {
+                pieceName,
+                pieceVersion: pieceMetadata.version,
+            }),
+            projectId,
+            platformId,
+            connectionValue: auth,
+            connectionType,
+            jobType: WorkerJobType.EXECUTE_RESOLVE_CONNECTION_IDENTIFIER,
+        }, log)
+        const timeoutPromise = new Promise<undefined>((resolve) => {
+            setTimeout(() => resolve(undefined), RESOLVE_IDENTIFIER_TIMEOUT_MS).unref()
+        })
+        const engineResponse = await Promise.race([enginePromise, timeoutPromise])
+        return !isNil(engineResponse) && engineResponse.status === EngineResponseStatus.OK
+            ? engineResponse.response.identifier
+            : undefined
+    })
+    return identifier ?? undefined
+}
+
 async function fetchFlowIdsForConnections(
     log: FastifyBaseLogger,
-    connections: AppConnectionSchema[],
+    connections: Pick<AppConnectionSchema, 'externalId' | 'projectIds'>[],
 ): Promise<Map<string, string[]>> {
     const allExternalIds = new Set<string>()
     const allProjectIds = new Set<string>()
@@ -682,29 +863,6 @@ async function fetchFlowIdsForConnections(
     })
 
     return flowIdsByExternalId
-}
-
-function mapToUserWithMetaInformation(owner: (User & { identity?: UserIdentity }) | null): UserWithMetaInformation | null {
-    if (isNil(owner)) {
-        return null
-    }
-    const identity = owner.identity
-    if (isNil(identity)) {
-        return null
-    }
-
-    return {
-        id: owner.id,
-        email: identity.email,
-        firstName: identity.firstName,
-        lastName: identity.lastName,
-        platformId: owner.platformId,
-        platformRole: owner.platformRole,
-        status: owner.status,
-        externalId: owner.externalId,
-        created: owner.created,
-        updated: owner.updated,
-    }
 }
 
 function validatePieceVersion(pieceVersion: string): void {
@@ -750,6 +908,12 @@ type GetManyParams = {
     projectId: ProjectId
 }
 
+type RevalidateParams = {
+    id: AppConnectionId
+    projectId: ProjectId
+    platformId: PlatformId
+}
+
 type DeleteParams = {
     projectId: ProjectId | null
     scope: AppConnectionScope
@@ -770,7 +934,7 @@ type ListParams = {
     projectIds?: ProjectId[]
     ownerIds?: string[]
     platformId: string
-    pieceName: string | undefined
+    pieceNames: string[] | undefined
     cursorRequest: Cursor | null
     scope: AppConnectionScope | undefined
     displayName: string | undefined
@@ -781,7 +945,7 @@ type ListParams = {
 
 type ListForPlatformParams = {
     platformId: string
-    pieceName: string | undefined
+    pieceNames: string[] | undefined
     displayName: string | undefined
     status: AppConnectionStatus[] | undefined
     scope: AppConnectionScope | undefined
@@ -811,11 +975,17 @@ type EngineValidateAuthParams = {
     auth: AppConnectionValue
 }
 
+type EngineResolveConnectionIdentifierParams = EngineValidateAuthParams & {
+    connectionType: AppConnectionType
+}
+
 type ReplaceParams = {
     sourceAppConnectionId: AppConnectionId
     targetAppConnectionId: AppConnectionId
     projectId: ProjectId
     platformId: string
     userId: UserId
+    applyToPublishedVersions: boolean
+    flowIds: FlowId[]
 }
 

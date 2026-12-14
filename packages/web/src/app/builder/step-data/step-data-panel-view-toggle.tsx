@@ -1,9 +1,8 @@
 import { t } from 'i18next';
-import { Columns2, Rows2 } from 'lucide-react';
+import { PanelBottom, PanelRight } from 'lucide-react';
 
 import { useBuilderStateContext } from '@/app/builder/builder-hooks';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
 
 type StepDataPanelViewToggleProps = {
   disabled?: boolean;
@@ -19,8 +18,8 @@ const StepDataPanelViewToggle = ({
   );
 
   const isSplit = stepDataPanelView === 'split';
-  const ToggleIcon = isSplit ? Rows2 : Columns2;
-  const toggleLabel = isSplit ? t('Collapse') : t('Split View');
+  const ToggleIcon = isSplit ? PanelBottom : PanelRight;
+  const toggleLabel = isSplit ? t('Bottom Panel') : t('Side by Side');
 
   return (
     <Button
@@ -29,7 +28,7 @@ const StepDataPanelViewToggle = ({
       size="sm"
       onClick={() => setStepDataPanelView(isSplit ? 'drawer' : 'split')}
       disabled={disabled}
-      className={cn('text-sm shrink-0', className)}
+      className={className}
       aria-label={toggleLabel}
     >
       <ToggleIcon className="size-4" />

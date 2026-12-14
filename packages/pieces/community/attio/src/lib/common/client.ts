@@ -17,6 +17,9 @@ export type AttioApiCallParams = {
 	resourceUri: string;
 	query?: Record<string, string | number | string[] | undefined>;
 	body?: any;
+	retries?: number;
+	headers?: Record<string, string>;
+	responseType?: HttpRequest['responseType'];
 };
 
 export async function attioApiCall<T extends HttpMessageBody>({
@@ -25,6 +28,9 @@ export async function attioApiCall<T extends HttpMessageBody>({
 	resourceUri,
 	query,
 	body,
+	retries,
+	headers,
+	responseType,
 }: AttioApiCallParams): Promise<T> {
 	const qs: QueryParams = {};
 
@@ -45,6 +51,9 @@ export async function attioApiCall<T extends HttpMessageBody>({
 		},
 		queryParams: qs,
 		body,
+		retries,
+		headers,
+		responseType,
 	};
 
 	const response = await httpClient.sendRequest<T>(request);
@@ -65,18 +74,16 @@ export async function attioPaginatedApiCall<T extends HttpMessageBody>({
 	let hasMoreItems = true;
 
 	do {
-		const qs = {
-			...(query || {}),
-			limit,
-			offset,
-		};
+		const isPost = method === HttpMethod.POST;
+		const qs = isPost ? { ...(query || {}) } : { ...(query || {}), limit, offset };
+		const pageBody = isPost ? { ...(body ?? {}), limit, offset } : body;
 
 		const response = await attioApiCall<{ data: T[] }>({
 			accessToken,
 			method,
 			resourceUri,
 			query: qs,
-			body,
+			body: pageBody,
 		});
 
 		if (!response?.data || response.data.length === 0) {
@@ -95,7 +102,7 @@ export async function attioPaginatedApiCall<T extends HttpMessageBody>({
 
 export async function buildMembersMap(
 	accessToken: string,
-	records: AttioRecordResponse[],
+	records: Pick<AttioRecordResponse, 'values'>[],
 ): Promise<Record<string, WorkspaceMemberResponse>> {
 	const actorIds = new Set<string>();
 	for (const record of records) {
@@ -174,7 +181,7 @@ function extractAttributeValue(
 }
 
 export function normalizeRecord(
-	record: AttioRecordResponse,
+	record: Pick<AttioRecordResponse, 'values'>,
 	membersMap: Record<string, WorkspaceMemberResponse>,
 ): Record<string, unknown> {
 	const flatValues: Record<string, unknown> = {};

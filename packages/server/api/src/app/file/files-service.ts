@@ -1,3 +1,5 @@
+import { Transform } from 'node:stream'
+import { ActivepiecesError, ErrorCode } from '@activepieces/core-utils'
 import { FileReadToken, FileType } from '@activepieces/shared'
 import dayjs from 'dayjs'
 import { domainHelper } from '../helper/domain-helper'
@@ -33,10 +35,41 @@ export const filesService = {
     },
 }
 
+export function fileTooLargeError(maxBytes: number): ActivepiecesError {
+    return new ActivepiecesError({
+        code: ErrorCode.FILE_TOO_LARGE,
+        params: {
+            message: `File exceeds the maximum allowed size of ${maxBytes} bytes`,
+            maxBytes,
+        },
+    })
+}
+
+export function enforceByteLimit(maxBytes: number): Transform {
+    let total = 0
+    return new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+            total += chunk.length
+            if (total > maxBytes) {
+                callback(fileTooLargeError(maxBytes))
+                return
+            }
+            callback(null, chunk)
+        },
+    })
+}
+
 export const fileTransportHeaders = {
     READ_URL: 'x-ap-file-read-url',
     TYPE: 'x-ap-file-type',
     NAME: 'x-ap-file-name',
+    ENCODED_NAME: 'x-ap-file-name-encoded',
+    SIZE: 'x-ap-file-size',
+    UPLOAD_MODE: 'x-ap-upload-mode',
+} as const
+
+export const fileUploadModes = {
+    SIGNED_URL: 'signed-url',
 } as const
 
 export const ENGINE_WRITABLE_FILE_TYPES: ReadonlySet<FileType> = new Set([

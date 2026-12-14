@@ -4,28 +4,50 @@ import {
 	DynamicPropsValue,
 	Property,
 } from '@activepieces/pieces-framework';
-import { google } from 'googleapis';
+import { drive as googleDrive } from '@googleapis/drive';
+import { docs as googleDocs } from '@googleapis/docs';
 import { folderIdProp } from '../common/props';
+import { driveQuery } from '../common/drive-query';
+import { findDocumentActionOutputSchema } from '../output-schemas';
 
 export const findDocumentAction = createAction({
 	auth: googleDocsAuth,
 	name: 'google-docs-find-document',
+	classification: 'SEARCH',
 	displayName: 'Find Document',
-	description: 'Search for document by name.',
-	audience: 'both',
+	description: 'Find a document by name, optionally creating it.',
+	audience: 'human',
 	aiMetadata: {
 		description:
 			'Searches Google Drive for a Google Docs document whose name contains the given text, optionally scoped to a folder, and returns the first match. Use when an agent has a document name but not its ID and needs to resolve it. Idempotent only when used purely for lookup; enabling "Create a new document if not found" makes it create (and optionally move) a new document on each miss, which is a mutating side effect.',
 		idempotent: false,
 	},
+	propertyGroups: [
+		{
+			key: 'search',
+			display: 'section',
+			label: 'Search',
+			icon: 'filter',
+			props: ['name', 'folderId'],
+		},
+		{
+			key: 'notFound',
+			display: 'section',
+			label: 'If Not Found',
+			icon: 'file',
+			props: ['createIfNotFound', 'newDocumentProps'],
+		},
+	],
 	props: {
 		name: Property.ShortText({
 			displayName: 'Document Name',
+			description: 'Matches any document whose name contains this text.',
+			placeholder: 'Q3 report',
 			required: true,
 		}),
 		folderId: folderIdProp,
 		createIfNotFound: Property.Checkbox({
-			displayName: 'Create a new document if not found?',
+			displayName: 'Create If Not Found',
 			defaultValue: false,
 			required: false,
 		}),
@@ -34,7 +56,7 @@ export const findDocumentAction = createAction({
 			displayName: 'New Document Properties',
 			required: false,
 			refreshers: ['createIfNotFound'],
-			props: async ({ auth, createIfNotFound }) => {
+			props: async ({ auth, createIfNotFound }): Promise<DynamicPropsValue> => {
 				if (!auth) return {};
 				if (!createIfNotFound) return {};
 
@@ -43,6 +65,7 @@ export const findDocumentAction = createAction({
 				if (createIfNotFound) {
 					props['content'] = Property.LongText({
 						displayName: 'Document Content',
+						placeholder: 'Agenda, decisions, action items',
 						required: true,
 					});
 				}
@@ -51,23 +74,24 @@ export const findDocumentAction = createAction({
 			},
 		}),
 	},
+	outputSchema: findDocumentActionOutputSchema,
 	async run(context) {
 		const { name: documentName, folderId, createIfNotFound, newDocumentProps } = context.propsValue;
 		const newDocumentContent = newDocumentProps?.['content'] as string;
 
 		const authClient = await createGoogleClient(context.auth);
 
-		const drive = google.drive({ version: 'v3', auth: authClient });
-		const docs = google.docs({ version: 'v1', auth: authClient });
+		const drive = googleDrive({ version: 'v3', auth: authClient });
+		const docs = googleDocs({ version: 'v1', auth: authClient });
 
 		// Search for the document in Google Drive
 		const query: string[] = [
-			`name contains '${documentName}'`,
+			`name contains '${driveQuery.escapeLiteral(documentName)}'`,
 			`mimeType='application/vnd.google-apps.document'`,
 			'trashed=false',
 		];
 
-		if (folderId) query.push(`'${folderId}' in parents`);
+		if (folderId) query.push(`'${driveQuery.escapeLiteral(folderId)}' in parents`);
 
 		const response = await drive.files.list({
 			q: query.join(' and '),

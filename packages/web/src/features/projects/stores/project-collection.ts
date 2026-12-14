@@ -1,12 +1,11 @@
+import { isNil, omit, SeekPage } from '@activepieces/core-utils';
 import {
   CreatePlatformProjectRequest,
   ListProjectRequestForPlatformQueryParams,
   UpdateProjectPlatformRequest,
-  isNil,
   ProjectType,
   ProjectWithLimits,
   ProjectWithLimitsWithPlatform,
-  SeekPage,
 } from '@activepieces/shared';
 import { queryCollectionOptions } from '@tanstack/query-db-collection';
 import {
@@ -17,7 +16,13 @@ import {
   or,
   useLiveSuspenseQuery,
 } from '@tanstack/react-db';
-import { QueryClient, useMutation, useQuery } from '@tanstack/react-query';
+import {
+  QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import { HttpStatusCode } from 'axios';
 import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 
@@ -46,16 +51,9 @@ export const projectCollection = createCollection<ProjectWithLimits, string>(
     onUpdate: async ({ transaction }) => {
       for (const { original, modified } of transaction.mutations) {
         const request: UpdateProjectPlatformRequest = {
-          displayName: modified.displayName,
+          ...omit(modified, ['isDefault']),
           metadata: modified.metadata ?? undefined,
-          releasesEnabled: modified.releasesEnabled,
-          externalId:
-            !isNil(modified.externalId) && modified.externalId.trim() !== ''
-              ? modified.externalId
-              : undefined,
-          icon: modified.icon,
-          plan: modified.plan,
-          maxConcurrentJobs: modified.maxConcurrentJobs,
+          externalId: modified.externalId?.trim() || undefined,
         };
         await api.post<ProjectWithLimits>(
           `/v1/projects/${original.id}`,
@@ -72,11 +70,38 @@ export const projectCollection = createCollection<ProjectWithLimits, string>(
       for (const { original } of transaction.mutations) {
         await api.delete<void>(`/v1/projects/${original.id}`);
       }
+      return { refetch: false };
     },
   }),
 );
 
+let authoritativeProjectsGeneration = 0;
+
+function isNotFoundError(error: unknown): boolean {
+  return (
+    api.isError(error) && error.response?.status === HttpStatusCode.NotFound
+  );
+}
+
 export const projectCollectionUtils = {
+  syncFromServer: (project: ProjectWithLimits) => {
+    if (projectCollection.isReady()) {
+      projectCollection.utils.writeUpdate(project);
+    }
+  },
+  setWorkerGroup: ({
+    projectIds,
+    workerGroupId,
+  }: {
+    projectIds: string[];
+    workerGroupId: string | null;
+  }) => {
+    if (!projectCollection.isReady()) return;
+    const rows = projectIds
+      .filter((id) => projectCollection.has(id))
+      .map((id) => ({ id, workerGroupId }));
+    if (rows.length > 0) projectCollection.utils.writeUpdate(rows);
+  },
   useCreateProject: (
     onSuccess: (project: ProjectWithLimits) => void,
     onError: (error: Error) => void,
@@ -84,7 +109,8 @@ export const projectCollectionUtils = {
     return useMutation({
       mutationFn: (request: CreatePlatformProjectRequest) =>
         api.post<ProjectWithLimits>('/v1/projects', request),
-      onSuccess: (data) => {
+      onSuccess: async (data) => {
+        await projectCollection.preload();
         projectCollection.utils.writeInsert(data);
         onSuccess(data);
       },
@@ -93,10 +119,7 @@ export const projectCollectionUtils = {
       },
     });
   },
-  useUpdateProject: (
-    onSuccess: () => void,
-    onError: (error: Error) => void,
-  ) => {
+  useUpdateProject: (onSuccess: () => void) => {
     return useMutation({
       mutationFn: ({
         projectId,
@@ -105,15 +128,37 @@ export const projectCollectionUtils = {
         projectId: string;
         request: UpdateProjectPlatformRequest;
       }) => api.post<ProjectWithLimits>(`/v1/projects/${projectId}`, request),
-      onSuccess: (data) => {
+      onSuccess: async (data) => {
+        await projectCollection.preload();
         projectCollection.utils.writeUpdate(data);
         onSuccess();
       },
-      onError,
+      meta: { inlineError: true },
+    });
+  },
+  useSetDefaultProjects: () => {
+    const queryClient = useQueryClient();
+    return useMutation({
+      mutationFn: async ({ add, remove }: SetDefaultProjectsRequest) => {
+        const results = await Promise.allSettled([
+          ...add.map((projectId) =>
+            api.post(`/v1/projects/${projectId}`, { isDefault: true }),
+          ),
+          ...remove.map((projectId) =>
+            api.post(`/v1/projects/${projectId}`, { isDefault: false }),
+          ),
+        ]);
+        await queryClient.invalidateQueries({ queryKey: ['platform'] });
+        const failure = results.find((result) => result.status === 'rejected');
+        if (failure?.status === 'rejected') {
+          throw failure.reason;
+        }
+      },
+      onError: () => undefined,
     });
   },
   update: (projectId: string, request: UpdateProjectPlatformRequest) => {
-    projectCollection.update(projectId, (draft) => {
+    return projectCollection.update(projectId, (draft) => {
       Object.assign(
         draft,
         Object.fromEntries(
@@ -122,8 +167,66 @@ export const projectCollectionUtils = {
       );
     });
   },
-  delete: (projectIds: string[]) => {
-    projectCollection.delete(projectIds);
+  delete: async (projects: ProjectWithLimits[]) => {
+    const failures: ProjectDeleteFailure[] = [];
+    const deletedIds: string[] = [];
+    for (const project of projects) {
+      if (!projectCollection.has(project.id)) continue;
+      try {
+        await projectCollection.delete(project.id, { optimistic: false })
+          .isPersisted.promise;
+        deletedIds.push(project.id);
+      } catch (error) {
+        if (isNotFoundError(error)) {
+          deletedIds.push(project.id);
+        } else {
+          failures.push({ project, error });
+        }
+      }
+    }
+    const idsStillListed = deletedIds.filter((id) => projectCollection.has(id));
+    if (idsStillListed.length > 0) {
+      projectCollection.utils.writeDelete(idsStillListed);
+    }
+    await projectCollectionUtils.refetchProjects().catch(() => undefined);
+    return failures;
+  },
+  refetchProjects: () => {
+    authoritativeProjectsGeneration += 1;
+    return projectCollection.utils.refetch();
+  },
+  markFlowActivity: ({
+    projectId,
+    lastFlowUpdated,
+  }: {
+    projectId: string;
+    lastFlowUpdated: string;
+  }) => {
+    const generation = authoritativeProjectsGeneration;
+    const write = () => {
+      if (generation !== authoritativeProjectsGeneration) {
+        return;
+      }
+      const project = projectCollection.get(projectId);
+      if (isNil(project)) {
+        return;
+      }
+      const current = project.analytics.lastFlowUpdated;
+      const isNewer =
+        isNil(current) ||
+        new Date(lastFlowUpdated).getTime() > new Date(current).getTime();
+      if (!isNewer) {
+        return;
+      }
+      projectCollection.utils.writeUpdate({
+        ...project,
+        analytics: {
+          ...project.analytics,
+          lastFlowUpdated,
+        },
+      });
+    };
+    requestAnimationFrame(() => requestAnimationFrame(write));
   },
   setCurrentProject: (projectId: string, pathName?: string) => {
     authenticationSession.switchToProject(projectId);
@@ -148,6 +251,21 @@ export const projectCollectionUtils = {
     );
     return {
       project: data!,
+    };
+  },
+  useCurrentProjectOrNull: () => {
+    const projectId = authenticationSession.getProjectId();
+    const { data } = useLiveSuspenseQuery(
+      (q) =>
+        q
+          .from({ project: projectCollection })
+          .where(({ project }) => eq(project.id, projectId))
+          .select(({ project }) => ({ ...project }))
+          .findOne(),
+      [projectId],
+    );
+    return {
+      project: data ?? null,
     };
   },
   useAll: () => {
@@ -261,4 +379,14 @@ export const projectHooks = {
       };
     }, [projectId, embedState.isEmbedded, location.pathname]);
   },
+};
+
+export type ProjectDeleteFailure = {
+  project: ProjectWithLimits;
+  error: unknown;
+};
+
+type SetDefaultProjectsRequest = {
+  add: string[];
+  remove: string[];
 };

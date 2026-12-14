@@ -1,8 +1,8 @@
-import { environmentMigrations } from '@activepieces/server-utils'
-import { from } from 'env-var'
+import { environmentMigrations, EnvValidator, envValidators } from '@activepieces/server-utils'
+import { ExecutionMode, WorkerGroupScope } from '@activepieces/shared'
 
-function env() {
-    return from(environmentMigrations.migrate())
+function env(prop: string) {
+    return environmentMigrations.migrate(prop)
 }
 
 function getApiUrl(): string {
@@ -28,40 +28,96 @@ function getSocketUrl(): { url: string, path: string } {
 export enum WorkerSystemProp {
     FRONTEND_URL = 'AP_FRONTEND_URL',
     CONTAINER_TYPE = 'AP_CONTAINER_TYPE',
+    ENVIRONMENT = 'AP_ENVIRONMENT',
     WORKER_TOKEN = 'AP_WORKER_TOKEN',
     PORT = 'AP_PORT',
+    LOG_FILE = 'AP_LOG_FILE',
     LOG_LEVEL = 'AP_LOG_LEVEL',
     LOG_PRETTY = 'AP_LOG_PRETTY',
+    LOG_SAMPLE_RATE_INFO = 'AP_LOG_SAMPLE_RATE_INFO',
+    LOG_KEEP_SLOW_MS = 'AP_LOG_KEEP_SLOW_MS',
     OTEL_ENABLED = 'AP_OTEL_ENABLED',
-    LOAD_TRANSLATIONS_FOR_DEV_PIECES = 'AP_LOAD_TRANSLATIONS_FOR_DEV_PIECES',
+    HYPERDX_TOKEN = 'AP_HYPERDX_TOKEN',
+    AXIOM_TOKEN = 'AP_AXIOM_TOKEN',
+    AXIOM_DATASET = 'AP_AXIOM_DATASET',
+    LOKI_URL = 'AP_LOKI_URL',
+    LOKI_USERNAME = 'AP_LOKI_USERNAME',
+    LOKI_PASSWORD = 'AP_LOKI_PASSWORD',
+    BETTERSTACK_TOKEN = 'AP_BETTERSTACK_TOKEN',
+    BETTERSTACK_HOST = 'AP_BETTERSTACK_HOST',
     WORKER_GROUP_ID = 'AP_WORKER_GROUP_ID',
+    WORKER_GROUP_SCOPE = 'AP_WORKER_GROUP_SCOPE',
+    IS_CANARY_WORKER = 'AP_IS_CANARY_WORKER',
+    PROJECT_WORKER = 'AP_PROJECT_WORKER',
     WORKER_CONCURRENCY = 'AP_WORKER_CONCURRENCY',
     EXECUTION_MODE = 'AP_EXECUTION_MODE',
+    SANDBOX_MEMORY_LIMIT = 'AP_SANDBOX_MEMORY_LIMIT',
     REUSE_SANDBOX = 'AP_REUSE_SANDBOX',
+    RECYCLE_SANDBOX_AT = 'AP_RECYCLE_SANDBOX_AT',
+    ENABLE_PREWARM_PIECES = 'AP_ENABLE_PREWARM_PIECES',
 }
 
 const defaultValues: Partial<Record<WorkerSystemProp, string>> = {
     [WorkerSystemProp.PORT]: '3000',
     [WorkerSystemProp.LOG_LEVEL]: 'info',
     [WorkerSystemProp.LOG_PRETTY]: 'false',
+    [WorkerSystemProp.LOG_FILE]: 'false',
     [WorkerSystemProp.OTEL_ENABLED]: 'false',
-    [WorkerSystemProp.WORKER_CONCURRENCY]: '5',
+    [WorkerSystemProp.WORKER_CONCURRENCY]: '1',
+    [WorkerSystemProp.ENABLE_PREWARM_PIECES]: 'false',
 }
 
 export const system = {
     get(prop: WorkerSystemProp): string | undefined {
-        return env().get(prop).asString() ?? defaultValues[prop]
+        return env(prop) ?? defaultValues[prop]
     },
     getOrThrow(prop: WorkerSystemProp): string {
-        return env().get(prop).required().asString()
+        const value = env(prop)
+        if (!value) {
+            throw new Error(`Environment variable ${prop} is not set`)
+        }
+        return value
     },
     getBoolean(prop: WorkerSystemProp): boolean | undefined {
-        return env().get(prop).asBoolStrict()
+        const value = env(prop) ?? defaultValues[prop]
+        return value ? value === 'true' : undefined
     },
     getList(prop: WorkerSystemProp): string[] {
-        const value = env().get(prop).asString() ?? defaultValues[prop]
+        const value = env(prop) ?? defaultValues[prop]
         return value ? value.split(',').map(s => s.trim()).filter(Boolean) : []
     },
 }
 
-export { getApiUrl, getSocketUrl }
+function validateWorkerEnv(): void {
+    const errors = envValidators.collectErrors({
+        validators: workerPropValidators,
+        read: (name) => {
+            const value = env(name)
+            return value === '' ? undefined : value
+        },
+    })
+    const lines = Object.entries(errors).map(([name, error]) => `${name}: ${error}`)
+    if (lines.length > 0) {
+        throw new Error(`Some worker environment variables have invalid values. Fix them and start again.\n${lines.join('\n')}`)
+    }
+}
+
+const workerPropValidators: Partial<Record<WorkerSystemProp, EnvValidator>> = {
+    [WorkerSystemProp.CONTAINER_TYPE]: envValidators.enumOf(['WORKER', 'APP', 'WORKER_AND_APP']),
+    [WorkerSystemProp.PORT]: envValidators.port,
+    [WorkerSystemProp.EXECUTION_MODE]: envValidators.enumOf(Object.values(ExecutionMode)),
+    [WorkerSystemProp.LOG_LEVEL]: envValidators.enumOf(['fatal', 'error', 'warn', 'info', 'debug', 'trace']),
+    [WorkerSystemProp.LOG_PRETTY]: envValidators.boolean,
+    [WorkerSystemProp.LOG_FILE]: envValidators.boolean,
+    [WorkerSystemProp.LOG_SAMPLE_RATE_INFO]: envValidators.integer({ min: 0, max: 100 }),
+    [WorkerSystemProp.LOG_KEEP_SLOW_MS]: envValidators.integer({ min: 0 }),
+    [WorkerSystemProp.OTEL_ENABLED]: envValidators.boolean,
+    [WorkerSystemProp.WORKER_CONCURRENCY]: envValidators.integer({ min: 1 }),
+    [WorkerSystemProp.WORKER_GROUP_SCOPE]: envValidators.enumOf(Object.values(WorkerGroupScope)),
+    [WorkerSystemProp.PROJECT_WORKER]: envValidators.boolean,
+    [WorkerSystemProp.IS_CANARY_WORKER]: envValidators.boolean,
+    [WorkerSystemProp.REUSE_SANDBOX]: envValidators.boolean,
+    [WorkerSystemProp.ENABLE_PREWARM_PIECES]: envValidators.boolean,
+}
+
+export { getApiUrl, getSocketUrl, validateWorkerEnv }

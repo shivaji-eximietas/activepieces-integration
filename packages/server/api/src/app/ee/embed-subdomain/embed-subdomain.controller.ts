@@ -1,11 +1,14 @@
-import { AddAllowedEmbedOriginsRequestBody, AddAllowedEmbedOriginsResponse, EmbedSubdomain, GenerateEmbedSubdomainRequest, PrincipalType, SERVICE_KEY_SECURITY_OPENAPI, unique } from '@activepieces/shared'
+import { unique } from '@activepieces/core-utils'
+import { AddAllowedEmbedOriginsRequestBody, AddAllowedEmbedOriginsResponse, EmbedSubdomain, GenerateEmbedSubdomainRequest, PrincipalType, SERVICE_KEY_SECURITY_OPENAPI } from '@activepieces/shared'
 import { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
 import { StatusCodes } from 'http-status-codes'
 import { securityAccess } from '../../core/security/authorization/fastify-security'
+import { platformAdminApi } from '../../mcp/platform-admin/platform-admin-api'
 import { platformService } from '../../platform/platform.service'
 import { embedSubdomainService } from './embed-subdomain.service'
 
 export const embedSubdomainController: FastifyPluginAsyncZod = async (app) => {
+    app.addHook('onRoute', platformAdminApi.page('admin-guide/guides/embedding'))
     app.post('/', UpsertSubdomainEndpoint, async (request) => {
         return embedSubdomainService(request.log).upsert({
             platformId: request.principal.platform.id,

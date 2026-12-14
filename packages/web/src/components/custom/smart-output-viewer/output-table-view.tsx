@@ -1,8 +1,12 @@
-import { isObject } from '@activepieces/shared';
+import { isNil, isObject } from '@activepieces/core-utils';
 import { t } from 'i18next';
 
-import { stringUtils } from '@/lib/string-utils';
+import { StepFileDownloadButton } from '@/components/custom/step-file-download-button';
+import { isStepFileUrl } from '@/lib/dom-utils';
 import { cn } from '@/lib/utils';
+
+import { schemaUtils } from './resolve-schema';
+import { OutputSchema } from './types';
 
 const MAX_TABLE_ROWS = 100;
 
@@ -22,7 +26,7 @@ function buildColumns(first: Record<string, unknown>): Column[] | null {
     if (isFlat(value)) {
       columns.push({
         key,
-        label: stringUtils.titleCase(key),
+        label: key,
         path: [key],
       });
     } else if (isObject(value) && isFlatObject(value)) {
@@ -42,7 +46,9 @@ function buildColumns(first: Record<string, unknown>): Column[] | null {
 }
 
 function isTabularArray(items: unknown[]): boolean {
-  if (items.length === 0) return false;
+  // A table compares multiple records side by side; a single row is not tabular
+  // (it reads better as the object's own fields), so require at least two rows.
+  if (items.length < 2) return false;
 
   const first = items[0];
   if (!isObject(first)) return false;
@@ -71,10 +77,12 @@ function getCellValue(row: Record<string, unknown>, path: string[]): unknown {
 }
 
 function CellValue({ value }: { value: unknown }) {
+  if (isStepFileUrl(value)) {
+    return <StepFileDownloadButton fileUrl={value} />;
+  }
+
   if (value === null || value === undefined || value === '') {
-    return (
-      <span className="text-muted-foreground/40 italic">{t('empty')}</span>
-    );
+    return <span className="text-gray-11 italic">{t('empty')}</span>;
   }
 
   return (
@@ -84,11 +92,7 @@ function CellValue({ value }: { value: unknown }) {
 
 function OutputTableView({ items }: OutputTableViewProps) {
   if (items.length === 0) {
-    return (
-      <div className="p-4 text-sm text-muted-foreground italic">
-        {t('empty')}
-      </div>
-    );
+    return <div className="p-4 text-sm text-gray-11 italic">{t('empty')}</div>;
   }
 
   const firstRow = items[0];
@@ -103,7 +107,7 @@ function OutputTableView({ items }: OutputTableViewProps) {
 
   return (
     <div className="p-3">
-      <div className="text-xs text-muted-foreground mb-2">
+      <div className="text-xs text-gray-11 mb-2">
         {isTruncated
           ? t('Showing {shown} of {total} {label}', {
               shown: rows.length,
@@ -113,14 +117,14 @@ function OutputTableView({ items }: OutputTableViewProps) {
           : t('rowCount', { count: totalRows })}{' '}
         × {t('columnCount', { count: columns.length })}
       </div>
-      <div className="overflow-x-auto rounded-md border border-dividers">
+      <div className="overflow-x-auto rounded-md border border-gray-6">
         <table className="w-full text-sm">
           <thead>
-            <tr className="bg-muted/50 border-b border-dividers">
+            <tr className="bg-gray-3/50 border-b border-gray-6">
               {columns.map((col) => (
                 <th
                   key={col.key}
-                  className="px-3 py-2 text-left font-medium text-muted-foreground whitespace-nowrap"
+                  className="px-3 py-2 text-left font-medium text-gray-11 whitespace-nowrap"
                 >
                   {col.label}
                 </th>
@@ -132,7 +136,7 @@ function OutputTableView({ items }: OutputTableViewProps) {
               <tr
                 key={rowIdx}
                 className={cn(
-                  'border-b border-dividers last:border-b-0 hover:bg-accent/30 transition-colors',
+                  'border-b border-gray-6 last:border-b-0 hover:bg-gray-4/30 transition-colors',
                 )}
               >
                 {columns.map((col) => {
@@ -152,7 +156,64 @@ function OutputTableView({ items }: OutputTableViewProps) {
   );
 }
 
-export { OutputTableView, isTabularArray, buildColumns };
+// Maps a top-level array schema to the schema for a SINGLE item. A "wrapper"
+// schema (single value:'' field naming the whole array) describes each item via
+// its listItems, so return those — passing the wrapper unchanged would resolve
+// value:'' against an item object and drop the listItems entirely. Returns null
+// when there is no usable per-item schema (no schema, or an empty wrapper).
+function toPerItemSchema(
+  schema: OutputSchema | null | undefined,
+): OutputSchema | null {
+  if (isNil(schema)) return null;
+  if (schemaUtils.isWholeOutputSchema(schema)) {
+    const listItems = schema.fields[0]?.listItems ?? [];
+    if (listItems.length === 0) return null;
+    return { fields: listItems, itemLabel: schema.itemLabel };
+  }
+  return schema;
+}
+
+// Chooses the friendly renderer for a top-level array, and the schema to apply.
+// A single-item array reads best as just its element — render the lone object's
+// fields directly (no table, no "Item N" wrapper). A flat, uniform array of two
+// or more rows reads best as a table, preferred even when a schema exists
+// (curated schemas describe nested structure, which is never tabular). Otherwise
+// fall back to the per-item schema list, or the schemaless list.
+function selectArrayFriendlyView({
+  items,
+  schema,
+}: {
+  items: unknown[];
+  schema?: OutputSchema | null;
+}): ArrayFriendlyView {
+  const first = items[0];
+  if (items.length === 1 && isObject(first)) {
+    const schemaForItem = toPerItemSchema(schema);
+    return schemaForItem
+      ? { kind: 'object', item: first, schema: schemaForItem }
+      : { kind: 'object', item: first };
+  }
+  if (isTabularArray(items)) {
+    return { kind: 'table' };
+  }
+  const perItemSchema = toPerItemSchema(schema);
+  return perItemSchema
+    ? { kind: 'schema', schema: perItemSchema }
+    : { kind: 'list' };
+}
+
+export {
+  OutputTableView,
+  isTabularArray,
+  buildColumns,
+  selectArrayFriendlyView,
+};
+
+type ArrayFriendlyView =
+  | { kind: 'object'; item: Record<string, unknown>; schema?: OutputSchema }
+  | { kind: 'table' }
+  | { kind: 'schema'; schema: OutputSchema }
+  | { kind: 'list' };
 
 type Column = {
   key: string;

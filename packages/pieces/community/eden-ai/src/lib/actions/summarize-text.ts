@@ -2,15 +2,15 @@ import { createAction, Property } from '@activepieces/pieces-framework';
 import { HttpMethod, propsValidation } from '@activepieces/pieces-common';
 import { edenAiApiCall } from '../common/client';
 import { createStaticDropdown } from '../common/providers';
-import { z } from 'zod';
+import * as z from 'zod/mini'
 import { edenAiAuth } from '../..';
 
 const SUMMARIZE_PROVIDERS = [
-  { label: 'OpenAI GPT-4', value: 'openai' },
+  { label: 'OpenAI', value: 'openai' },
   { label: 'Microsoft', value: 'microsoft' },
   { label: 'Cohere', value: 'cohere' },
-  { label: 'XAI Grok', value: 'xai' },
-  { label: 'Anthropic Claude', value: 'anthropic' },
+  { label: 'xAI', value: 'xai' },
+  { label: 'Anthropic', value: 'anthropic' },
   { label: 'Aleph Alpha', value: 'alephalpha' },
   { label: 'Writesonic', value: 'writesonic' },
   { label: 'MeaningCloud', value: 'meaningcloud' },
@@ -66,73 +66,81 @@ function normalizeSummarizeResponse(provider: string, response: any) {
 
 export const summarizeTextAction = createAction({
   name: 'summarize_text',
+  classification: 'READ',
   auth: edenAiAuth,
   displayName: 'Summarize Text',
-  description: 'Extract key sentences and create summaries from long text passages using various AI providers.',
+  description: 'Summarize long text in a few sentences.',
   audience: 'both',
   aiMetadata: {
     description:
       'Summarize a block of text into a configurable number of sentences via Eden AI, routed to a chosen provider. Use it to condense articles, documents, or other long-form text. Requires a provider and the text; language defaults to auto-detection. Read-only analysis that produces no persistent resource, so it is safe to repeat.',
     idempotent: true,
   },
+  propertyGroups: [
+    { key: 'content', display: 'section', label: 'Content', icon: 'text', props: ['text', 'output_sentences', 'language'] },
+    { key: 'ai_model', display: 'section', label: 'AI Provider', icon: 'code', props: ['provider', 'model'] },
+  ],
   props: {
     provider: Property.Dropdown({
       auth: edenAiAuth,
       displayName: 'Provider',
-      description: 'The AI provider to use for text summarization.',
+      description: 'The AI service that runs this step.',
       required: true,
       refreshers: [],
       options: createStaticDropdown(SUMMARIZE_PROVIDERS),
     }),
     text: Property.LongText({
-      displayName: 'Text to Summarize',
-      description: 'The text content you want to summarize. Can be articles, documents, or any long-form text.',
+      displayName: 'Text',
+      description: 'The text to summarize.',
       required: true,
     }),
     output_sentences: Property.Number({
-      displayName: 'Number of Summary Sentences',
-      description: 'How many sentences should the summary contain (1-20).',
+      displayName: 'Number of Sentences',
+      description: 'How long the summary is, from 1 to 20 sentences.',
       required: false,
       defaultValue: 3,
     }),
     language: Property.Dropdown({
       auth: edenAiAuth,
-      displayName: 'Text Language',
-      description: 'The language of the input text. Choose "Auto Detection" if unsure.',
+      displayName: 'Language',
+      description: 'Language of the text. Leave on Auto Detection if unsure.',
       required: false,
       refreshers: [],
       options: createStaticDropdown(SUMMARIZE_LANGUAGES),
       defaultValue: 'auto-detect',
     }),
     model: Property.ShortText({
-      displayName: 'Specific Model',
-      description: 'Specific model to use (e.g., gpt-4, gpt-4o, summarize-xlarge). Leave empty for default.',
+      displayName: 'Model',
+      description: "Leave empty to use the provider's default model.",
+      placeholder: 'gpt-4o',
       required: false,
     }),
     fallback_providers: Property.MultiSelectDropdown({
       auth: edenAiAuth,
       displayName: 'Fallback Providers',
-      description: 'Alternative providers to try if the main provider fails (up to 5).',
+      description: 'Tried in order if the main provider fails. Up to 5.',
       required: false,
+      advanced: true,
       refreshers: [],
       options: createStaticDropdown(SUMMARIZE_PROVIDERS),
     }),
     show_original_response: Property.Checkbox({
       displayName: 'Include Original Response',
-      description: 'Include the raw provider response in the output for debugging.',
+      description: "Adds the provider's unprocessed response to the output.",
       required: false,
+      advanced: true,
       defaultValue: false,
     }),
   },
   async run({ auth, propsValue }) {
     await propsValidation.validateZod(propsValue, {
-      provider: z.string().min(1, 'Provider is required'),
-      text: z.string().min(1, 'Text to summarize is required'),
-      output_sentences: z.number().min(1).max(20).nullish(),
-      language: z.string().nullish(),
-      model: z.string().nullish(),
-      fallback_providers: z.array(z.string()).max(5).nullish(),
-      show_original_response: z.boolean().nullish(),
+      provider: z.string().check(z.minLength(1, 'Provider is required')),
+      text: z.string().check(z.minLength(1, 'Text to summarize is required')),
+      output_sentences: z.nullish(z.number().check(z.minimum(1), z.maximum(20))),
+      language: z.nullish(z.string()),
+      model: z.nullish(z.string()),
+      fallback_providers: z.nullish(z.array(z.string()).check(z.maxLength(5))),
+      show_original_response: z.nullish(z.boolean()),
     });
 
     const { 
@@ -150,7 +158,7 @@ export const summarizeTextAction = createAction({
       text,
     };
 
-    if (output_sentences !== undefined) body['output_sentences'] = output_sentences;
+    if (typeof output_sentences === 'number') body['output_sentences'] = output_sentences;
     if (language && language !== 'auto-detect') body['language'] = language;
     if (show_original_response) body['show_original_response'] = true;
     

@@ -2,7 +2,7 @@ import { createAction, Property } from '@activepieces/pieces-framework';
 import { HttpMethod, propsValidation } from '@activepieces/pieces-common';
 import { edenAiApiCall } from '../common/client';
 import { createStaticDropdown } from '../common/providers';
-import { z } from 'zod';
+import * as z from 'zod/mini'
 import { edenAiAuth } from '../..';
 
 const OCR_PROVIDERS = [
@@ -251,33 +251,39 @@ function normalizeOcrResponse(provider: string, response: any) {
 
 export const ocrImageAction = createAction({
   name: 'ocr_image',
+  classification: 'READ',
   auth: edenAiAuth,
-  displayName: 'Extract Text in Image (OCR)',
-  description: 'Extract text from images (OCR) using Eden AI. Supports multiple providers, languages, and bounding box coordinates.',
+  displayName: 'Extract Text From Image',
+  description: 'Read the text in an image or PDF at a public URL (OCR).',
   audience: 'both',
   aiMetadata: {
     description:
       'Run OCR on an image or document referenced by URL via Eden AI, routed to a chosen provider, returning the extracted text plus bounding-box coordinates. Use it to pull raw text out of an image or scanned file. Requires a provider and a valid file URL; language defaults to auto-detection. Read-only extraction with no side effect, so it is safe to repeat.',
     idempotent: true,
   },
+  propertyGroups: [
+    { key: 'document', display: 'section', label: 'Document', icon: 'file', props: ['file_url', 'language'] },
+    { key: 'ai_model', display: 'section', label: 'AI Provider', icon: 'code', props: ['provider'] },
+  ],
   props: {
     provider: Property.Dropdown({
       auth: edenAiAuth,
       displayName: 'Provider',
-      description: 'The AI provider to use for text extraction.',
+      description: 'The AI service that runs this step.',
       required: true,
       refreshers: [],
       options: createStaticDropdown(OCR_PROVIDERS),
     }),
     file_url: Property.ShortText({
       displayName: 'File URL',
-      description: 'Public URL to the image or document file.',
+      description: 'Public link to the image or PDF.',
+      placeholder: 'https://example.com/scan.png',
       required: true,
     }),
     language: Property.Dropdown({
       auth: edenAiAuth,
-      displayName: 'Document Language',
-      description: 'The language of the text in the image. Choose "Auto Detection" if unsure.',
+      displayName: 'Language',
+      description: 'Language of the document. Leave on Auto Detection if unsure.',
       required: false,
       refreshers: [],
       options: createStaticDropdown(OCR_LANGUAGES),
@@ -285,39 +291,43 @@ export const ocrImageAction = createAction({
     }),
     file_password: Property.ShortText({
       displayName: 'PDF Password',
-      description: 'Password for protected PDF files (if applicable).',
+      description: 'Only needed for password-protected PDFs.',
+      advanced: true,
       required: false,
     }),
     attributes_as_list: Property.Checkbox({
       displayName: 'Attributes as List',
-      description: 'Return extracted data with each attribute as a list instead of list of objects.',
+      description: 'Returns each field as a list instead of a list of objects.',
+      advanced: true,
       required: false,
       defaultValue: false,
     }),
     fallback_providers: Property.MultiSelectDropdown({
       auth: edenAiAuth,
       displayName: 'Fallback Providers',
-      description: 'Alternative providers to try if the main provider fails (up to 5).',
+      description: 'Tried in order if the main provider fails. Up to 5.',
+      advanced: true,
       required: false,
       refreshers: [],
       options: createStaticDropdown(OCR_PROVIDERS),
     }),
     show_original_response: Property.Checkbox({
       displayName: 'Include Original Response',
-      description: 'Include the raw provider response in the output for debugging.',
+      description: "Adds the provider's unprocessed response to the output.",
+      advanced: true,
       required: false,
       defaultValue: false,
     }),
   },
   async run({ auth, propsValue }) {
     await propsValidation.validateZod(propsValue, {
-      provider: z.string().min(1, 'Provider is required'),
-      file_url: z.string().url('Valid file URL is required'),
-      language: z.string().nullish(),
-      file_password: z.string().nullish(),
-      attributes_as_list: z.boolean().nullish(),
-      fallback_providers: z.array(z.string()).max(5).nullish(),
-      show_original_response: z.boolean().nullish(),
+      provider: z.string().check(z.minLength(1, 'Provider is required')),
+      file_url: z.string().check(z.url('Valid file URL is required')),
+      language: z.nullish(z.string()),
+      file_password: z.nullish(z.string()),
+      attributes_as_list: z.nullish(z.boolean()),
+      fallback_providers: z.nullish(z.array(z.string()).check(z.maxLength(5))),
+      show_original_response: z.nullish(z.boolean()),
     });
 
     const { 

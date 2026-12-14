@@ -6,11 +6,12 @@ import {
   propsValidation,
 } from '@activepieces/pieces-common';
 import { generatePodcastSchema } from '../schemas';
-import { isEmpty } from '@activepieces/shared';
+import { isEmpty } from '@activepieces/pieces-framework';
 
 export const generatePodcast = createAction({
   auth: vadooAiAuth,
   name: 'generate_podcast',
+  classification: 'WRITE',
   displayName: 'Generate Podcast',
   description: 'Generates a podcast-style video.',
   audience: 'both',

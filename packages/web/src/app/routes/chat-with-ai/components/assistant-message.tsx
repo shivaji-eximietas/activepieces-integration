@@ -1,254 +1,126 @@
-import { BatchProgressData } from '@activepieces/shared';
 import { t } from 'i18next';
-import { Check, RefreshCw, Volume2, VolumeOff } from 'lucide-react';
-import { motion } from 'motion/react';
+import { Brain, ChevronDown, Volume2, VolumeOff } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { memo, useMemo, useState } from 'react';
 
+import { CopyButton } from '@/components/custom/clipboard/copy-button';
 import { Markdown } from '@/components/prompt-kit/markdown';
 import {
   Message,
   MessageAction,
   MessageActions,
 } from '@/components/prompt-kit/message';
+import { StreamingText } from '@/components/prompt-kit/streaming-text';
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible';
+import { ToolCallMeta } from '@/features/chat/lib/chat-store';
 import { useChatStoreContext } from '@/features/chat/lib/chat-store-context';
 import {
   AnyToolPart,
   ChatUIMessage,
-  ThinkingStep,
   chatPartUtils,
 } from '@/features/chat/lib/chat-types';
 import { useTts } from '@/features/chat/lib/use-tts';
+import { MOTION } from '@/features/workspace/lib/chat-layout';
+import { ChatStatus } from '@/lib/statuses';
 import { cn } from '@/lib/utils';
 
 import {
-  ConnectionPickerData,
+  buildMessageBlocks,
+  countFailedReceipts,
+  getLastThinkingSegment,
+  isLiveThinking,
+  isCardGroupOpenByDefault,
+  MessageBlock,
+  OutcomeCardBlock,
+} from '../lib/message-blocks';
+import {
   getTextFromParts,
+  isConnectionPickerData,
+  parseAnswerPairs,
   ProjectPickerData,
 } from '../lib/message-parsers';
 
+import { ActionPreviewCard } from './action-preview-card';
 import { ActionReceiptCard } from './action-receipt-card';
 import { ThinkingBlock } from './activity-accordion';
 import { BatchProgressCard } from './batch-progress-card';
+import { CardSkeleton } from './card-skeletons';
+import { AnsweredCard } from './chat-ui/answered-card';
+import { cardMeta } from './chat-ui/card-meta';
+import { ChatLine } from './chat-ui/chat-line';
+import { ChatStatusIcon } from './chat-ui/chat-status';
 import { ConnectionPickerCard } from './connection-picker-card';
+import { ExpiredGateCard, hasExpiredGate } from './expired-gate-card';
+import { FeedbackButtons } from './feedback-buttons';
+import { FlowBuildCard } from './flow-build-card';
+import { GeneratedImageCard } from './generated-image-card';
+import { LiveReasoning } from './live-reasoning';
+import { McpReconnectCard, McpReconnectData } from './mcp-reconnect-card';
+import { MessageSources } from './message-sources';
+import { PlatformWriteResult } from './platform-write-result';
+import { DocumentPreview } from './previews/document-preview';
 import {
-  ConnectionRequiredData,
-  ConnectionsRequiredCard,
-} from './connections-required-card';
-import { CopyIconButton } from './copy-icon-button';
+  markdownPreviewComponents,
+  streamingPreviewComponents,
+} from './previews/markdown-preview-components';
+import { previewUtils } from './previews/preview-utils';
+import { ProducedFiles } from './produced-file-card';
 import { ProjectPickerCard } from './project-picker-card';
-import { StreamingText } from './streaming-text';
+import { ShowcaseCard } from './showcase-card/showcase-card';
+import { ShowcaseTileData } from './showcase-card/showcase-tile';
+import { SubagentGroup } from './subagent-card';
 import { ToolShimmerPills } from './tool-shimmer-pills';
 
-const PROSE_CLASSES =
-  'max-w-none break-words text-sm [&_p]:mb-4 [&_p:last-child]:mb-0 [&_table]:mb-4 [&_h1]:text-[18px] [&_h2]:text-[18px] [&_h3]:text-[18px]';
+const PROSE_CLASSES = 'max-w-none break-words';
 
 const ACTION_BUTTON_CLASS =
-  'flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
+  'flex h-6 w-6 items-center justify-center rounded-md text-gray-11 transition-colors duration-(--dur-micro) ease-[ease] hover:bg-gray-3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-gray-8';
+
+const EMPTY_BUILD_IDS: ReadonlySet<string> = new Set();
+const RISE_PX = 4;
+const MIN_SHOWN_TOOL_MS = 1000;
 
 export const AssistantMessage = memo(function AssistantMessage({
   message,
   isStreaming,
   isLastMessage = false,
-  onRetry,
+  onSendPrompt,
+  chatBusy,
+  chatFailed,
+  claimedBuildIds = EMPTY_BUILD_IDS,
+  isResumed = false,
+  conversationId,
+  messageIndex,
 }: {
   message: ChatUIMessage;
   isStreaming: boolean;
   isLastMessage?: boolean;
-  onRetry: () => void;
+  onSendPrompt?: (text: string) => void | Promise<boolean>;
+  chatBusy?: boolean | undefined;
+  chatFailed?: boolean | undefined;
+  claimedBuildIds?: ReadonlySet<string>;
+  isResumed?: boolean;
+  conversationId?: string | null;
+  messageIndex: number;
 }) {
   const approveGate = useChatStoreContext((s) => s.approveGate);
   const toolCallMeta = useChatStoreContext((s) => s.toolCallMeta);
+  const reduced = useReducedMotion();
 
-  const {
-    blocks,
-    hasContent,
-    lastDisplayIdx: _,
-    lastTextIdx,
-  } = useMemo(() => {
-    const result: MessageBlock[] = [];
-    let currentThinking: {
-      steps: ThinkingStep[];
-      reasoningText: string;
-    } | null = null;
-    let hasText = false;
-    let pendingDescription: string | null = null;
-
-    function flushPendingDescription() {
-      if (pendingDescription) {
-        const thinking = ensureThinking();
-        thinking.steps.push({
-          kind: 'thinking-status',
-          text: pendingDescription,
-        });
-        pendingDescription = null;
-      }
-    }
-
-    function flushThinking() {
-      flushPendingDescription();
-      if (
-        currentThinking &&
-        (currentThinking.steps.length > 0 ||
-          currentThinking.reasoningText.length > 0)
-      ) {
-        result.push({ kind: 'thinking', ...currentThinking });
-      }
-      currentThinking = null;
-    }
-
-    function ensureThinking() {
-      if (!currentThinking) {
-        currentThinking = { steps: [], reasoningText: '' };
-      }
-      return currentThinking;
-    }
-
-    function pushToolStep(p: AnyToolPart) {
-      const thinking = ensureThinking();
-      const description = pendingDescription;
-      pendingDescription = null;
-      thinking.steps.push({ kind: 'tool', part: p, description });
-    }
-
-    for (let i = 0; i < message.parts.length; i++) {
-      const p = message.parts[i];
-
-      if (p.type === 'step-start') {
-        continue;
-      }
-      if (p.type === 'text' && p.text.length > 0) {
-        flushThinking();
-        hasText = true;
-        result.push({ kind: 'text', text: p.text });
-      } else if (p.type === 'reasoning') {
-        flushPendingDescription();
-        const thinking = ensureThinking();
-        thinking.reasoningText += p.text;
-        const trimmed = p.text.trim();
-        if (trimmed) {
-          thinking.steps.push({ kind: 'reasoning', text: trimmed });
-        }
-      } else if (chatPartUtils.isAnyToolPart(p)) {
-        const toolName = chatPartUtils.getToolPartName(p);
-        if (chatPartUtils.isThinkingStatusTool(toolName)) {
-          const input = p.input as { status?: string } | undefined;
-          const statusText = (input?.status ?? '').trim();
-          if (statusText) {
-            flushPendingDescription();
-            pendingDescription = statusText;
-          }
-          continue;
-        }
-        if (chatPartUtils.HIDDEN_TOOL_NAMES.has(toolName)) {
-          continue;
-        }
-        if (chatPartUtils.isDisplayTool(toolName)) {
-          flushThinking();
-          result.push({ kind: 'display-tool', part: p });
-        } else if (toolName === 'ap_execute_action') {
-          const batchPart = chatPartUtils.extractBatchProgressFromOutput(p);
-          if (batchPart) {
-            flushThinking();
-            result.push({ kind: 'batch-progress', data: batchPart });
-          }
-          pushToolStep(p);
-        } else {
-          pushToolStep(p);
-        }
-      }
-    }
-
-    flushThinking();
-
-    for (let j = result.length - 1; j > 0; j--) {
-      const block = result[j];
-      const prevBlock = result[j - 1];
-      if (
-        block.kind === 'thinking' &&
-        prevBlock.kind === 'display-tool' &&
-        block.reasoningText.length === 0 &&
-        block.steps.every((s) => s.kind === 'thinking-status')
-      ) {
-        result.splice(j, 1);
-      }
-    }
-
-    const lastDisplayIdx = result.findLastIndex(
-      (b) => b.kind === 'display-tool',
-    );
-
-    if (isStreaming && !hasText) {
-      const hasThinkingBlock = result.some((b) => b.kind === 'thinking');
-      if (!hasThinkingBlock) {
-        result.push({ kind: 'thinking', steps: [], reasoningText: '' });
-      }
-    }
-
-    const lastTextIdx = result.findLastIndex((b) => b.kind === 'text');
-
-    const withReceipts: MessageBlock[] = [];
-    for (const block of result) {
-      if (block.kind !== 'thinking') {
-        withReceipts.push(block);
-        continue;
-      }
-
-      let currentSteps: ThinkingStep[] = [];
-      // Reasoning is one flat string from the AI SDK — no way to slice per tool call,
-      // so only the first sub-block after a split shows the reasoning accordion text.
-      let currentReasoning = block.reasoningText;
-
-      for (const step of block.steps) {
-        currentSteps.push(step);
-
-        if (step.kind !== 'tool') continue;
-        const toolName = chatPartUtils.getToolPartName(step.part);
-        if (toolName !== 'ap_execute_action') continue;
-        const toolCallId = chatPartUtils.getToolCallId(step.part);
-        if (!toolCallId) continue;
-
-        const hasReceipt = !!toolCallMeta[toolCallId]?.actionReceipt;
-        if (hasReceipt) {
-          if (currentSteps.length > 0 || currentReasoning.length > 0) {
-            withReceipts.push({
-              kind: 'thinking',
-              steps: currentSteps,
-              reasoningText: currentReasoning,
-            });
-          }
-          withReceipts.push({ kind: 'action-receipt', toolCallId });
-          currentSteps = [];
-          currentReasoning = '';
-        }
-      }
-
-      if (currentSteps.length > 0 || currentReasoning.length > 0) {
-        withReceipts.push({
-          kind: 'thinking',
-          steps: currentSteps,
-          reasoningText: currentReasoning,
-        });
-      } else if (block.steps.length === 0 && block.reasoningText.length === 0) {
-        withReceipts.push(block);
-      }
-    }
-
-    const lastThinkingWithReceiptsIdx = withReceipts.findLastIndex(
-      (b) => b.kind === 'thinking',
-    );
-    const cleaned = withReceipts.filter((block, idx) => {
-      if (block.kind !== 'thinking') return true;
-      if (idx === lastThinkingWithReceiptsIdx && isStreaming) return true;
-      return block.steps.length > 0 || block.reasoningText.length > 0;
-    });
-
-    return {
-      blocks: cleaned,
-      hasContent: hasText,
-      lastDisplayIdx,
-      lastTextIdx,
-    };
-  }, [message.parts, isStreaming, toolCallMeta]);
+  const { blocks, hasContent, sources, approvalShowingId } = useMemo(
+    () =>
+      buildMessageBlocks({
+        parts: message.parts,
+        isStreaming,
+        toolCallMeta,
+        claimedBuildIds,
+      }),
+    [message.parts, isStreaming, toolCallMeta, claimedBuildIds],
+  );
 
   const fullText = useMemo(
     () => (isStreaming ? '' : getTextFromParts(message.parts)),
@@ -257,6 +129,10 @@ export const AssistantMessage = memo(function AssistantMessage({
 
   const { isSpeaking, isSupported: isTtsSupported, speak, stop } = useTts();
   const [isAccordionOpen, setIsAccordionOpen] = useState(false);
+  const expired = useMemo(
+    () => !isStreaming && hasExpiredGate(message.parts),
+    [isStreaming, message.parts],
+  );
 
   const hasRenderedContent = blocks.some((b) => b.kind !== 'thinking');
   const hasThinkingContent = blocks.some((b) => b.kind === 'thinking');
@@ -265,167 +141,56 @@ export const AssistantMessage = memo(function AssistantMessage({
     !hasContent &&
     !hasRenderedContent &&
     !isStreaming &&
-    !hasThinkingContent
+    !hasThinkingContent &&
+    !expired
   ) {
     return null;
   }
 
   const isFromHistory = message.id.startsWith('hist-');
-  const lastThinkingIdx = blocks.findLastIndex((b) => b.kind === 'thinking');
-  const hasActiveDisplayCard = blocks.some(
-    (b) => b.kind === 'display-tool' && b.part.state === 'input-available',
-  );
+  const feedbackRating = message.feedback?.rating;
 
   return (
     <motion.div
       className="py-3 group/msg"
-      initial={isFromHistory || isStreaming ? false : { opacity: 0, y: 10 }}
+      initial={
+        isFromHistory || isStreaming
+          ? false
+          : { opacity: 0, y: reduced ? 0 : RISE_PX }
+      }
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.3 }}
+      transition={{ duration: MOTION.base, ease: MOTION.easeOut }}
     >
       <Message>
         <div className="min-w-0 flex-1">
-          {blocks.map((block, i) => {
-            const prevBlock = i > 0 ? blocks[i - 1] : null;
-            const needsSectionGap =
-              block.kind === 'thinking' && prevBlock?.kind === 'text';
-            switch (block.kind) {
-              case 'thinking': {
-                const hasTextAfter = blocks
-                  .slice(i + 1)
-                  .some((b) => b.kind === 'text');
-                const isMessageStreaming =
-                  isStreaming &&
-                  i === lastThinkingIdx &&
-                  !hasActiveDisplayCard &&
-                  !hasTextAfter;
-                const lastStep =
-                  block.steps.length > 0
-                    ? block.steps[block.steps.length - 1]
-                    : null;
-                const lastToolStep =
-                  lastStep?.kind === 'tool' ? lastStep : null;
-                const lastThinkingStatus =
-                  block.steps.filter((s) => s.kind === 'thinking-status').at(-1)
-                    ?.text ?? null;
-                return (
-                  <div
-                    key={`thinking-${i}`}
-                    className={cn('py-2', needsSectionGap && 'mt-6')}
-                  >
-                    <ThinkingBlock
-                      thinkingSteps={block.steps}
-                      reasoningText={block.reasoningText}
-                      isStreaming={isMessageStreaming}
-                      thinkingDurationMs={
-                        i === lastThinkingIdx
-                          ? (
-                              message as ChatUIMessage & {
-                                thinkingDurationMs?: number;
-                              }
-                            ).thinkingDurationMs
-                          : undefined
-                      }
-                      onOpenChange={setIsAccordionOpen}
-                    />
-                    {isMessageStreaming &&
-                      !isAccordionOpen &&
-                      lastStep &&
-                      (lastToolStep ? (
-                        <ToolShimmerPills
-                          toolSteps={block.steps.filter(
-                            (s): s is ThinkingStep & { kind: 'tool' } =>
-                              s.kind === 'tool',
-                          )}
-                          lastThinkingStatus={lastThinkingStatus}
-                        />
-                      ) : (
-                        lastStep.kind !== 'tool' && (
-                          <p className="pt-2 text-sm text-muted-foreground">
-                            {lastStep.text}
-                          </p>
-                        )
-                      ))}
-                  </div>
-                );
-              }
-              case 'text': {
-                const isActiveText = isStreaming && i === lastTextIdx;
-                return (
-                  <div key={`text-${i}`} className={cn('py-1', PROSE_CLASSES)}>
-                    {isActiveText ? (
-                      <StreamingText text={block.text} isStreaming={true} />
-                    ) : (
-                      <Markdown>{block.text}</Markdown>
-                    )}
-                    {isActiveText && lastTextIdx === blocks.length - 1 && (
-                      <StreamingCursor />
-                    )}
-                  </div>
-                );
-              }
-              case 'display-tool': {
-                const toolCompleted =
-                  block.part.state === 'output-available' ||
-                  block.part.state === 'output-error';
-                if (toolCompleted) {
-                  return (
-                    <div key={block.part.toolCallId} className="py-2">
-                      <DisplayToolCard
-                        part={block.part}
-                        onResolve={approveGate}
-                        isInteractive={false}
-                      />
-                    </div>
-                  );
-                }
-                return null;
-              }
-              case 'batch-progress':
-                return (
-                  <div key={`batch-${i}`} className="py-2">
-                    <BatchProgressCard progress={block.data} />
-                  </div>
-                );
-              case 'action-receipt': {
-                const receipt = toolCallMeta[block.toolCallId]?.actionReceipt;
-                if (!receipt) return null;
-                return (
-                  <div key={`receipt-${block.toolCallId}`} className="py-2">
-                    <ActionReceiptCard receipt={receipt} />
-                  </div>
-                );
-              }
-              default:
-                return null;
-            }
-          })}
+          <MessageBlocks
+            blocks={blocks}
+            approvalShowingId={approvalShowingId}
+            isStreaming={isStreaming}
+            message={message}
+            toolCallMeta={toolCallMeta}
+            approveGate={approveGate}
+            onSendPrompt={onSendPrompt}
+            chatBusy={chatBusy}
+            chatFailed={chatFailed}
+            isAccordionOpen={isAccordionOpen}
+            setIsAccordionOpen={setIsAccordionOpen}
+            isResumed={isResumed}
+          />
 
-          {!isStreaming && !hasContent && hasRenderedContent && (
-            <motion.div
-              className="flex items-center gap-2 py-3 text-sm text-muted-foreground"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ duration: 0.3, delay: 0.2 }}
-            >
-              <span>
-                {t(
-                  "The agent completed its work but didn't provide a summary.",
-                )}
-              </span>
-              <button
-                type="button"
-                onClick={onRetry}
-                className={cn(ACTION_BUTTON_CLASS, 'inline-flex')}
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-              </button>
-            </motion.div>
+          {expired && (
+            <ExpiredGateCard
+              onSendPrompt={isLastMessage ? onSendPrompt : undefined}
+            />
+          )}
+
+          {!isStreaming && sources.length > 0 && (
+            <MessageSources sources={sources} />
           )}
 
           <MessageActions
             className={cn(
-              'gap-1 transition-opacity',
+              'gap-1 pt-2 transition-opacity duration-(--dur-micro) ease-[ease]',
               isLastMessage
                 ? 'opacity-100'
                 : 'opacity-0 group-hover/msg:opacity-100 focus-within:opacity-100',
@@ -434,7 +199,13 @@ export const AssistantMessage = memo(function AssistantMessage({
             {hasContent && !isStreaming && (
               <>
                 <MessageAction tooltip={t('Copy')}>
-                  <CopyIconButton textToCopy={fullText} className="h-6 w-6" />
+                  <CopyButton
+                    value={fullText}
+                    variant="ghost"
+                    size="icon-xs"
+                    withoutTooltip
+                    className="h-6 w-6"
+                  />
                 </MessageAction>
                 {isTtsSupported && (
                   <MessageAction
@@ -445,7 +216,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                       onClick={() => (isSpeaking ? stop() : speak(fullText))}
                       className={cn(
                         ACTION_BUTTON_CLASS,
-                        isSpeaking && 'text-foreground',
+                        isSpeaking && 'text-gray-12',
                       )}
                     >
                       {isSpeaking ? (
@@ -456,16 +227,22 @@ export const AssistantMessage = memo(function AssistantMessage({
                     </button>
                   </MessageAction>
                 )}
-                <MessageAction tooltip={t('Regenerate')}>
-                  <button
-                    type="button"
-                    onClick={onRetry}
-                    className={ACTION_BUTTON_CLASS}
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                  </button>
-                </MessageAction>
+                {conversationId && (
+                  <FeedbackButtons
+                    conversationId={conversationId}
+                    messageIndex={messageIndex}
+                    initialRating={feedbackRating}
+                  />
+                )}
               </>
+            )}
+            {!isStreaming && message.thinkingDurationMs !== undefined && (
+              <span className="ml-1 text-xs tabular-nums text-gray-11">
+                {formatTurnDuration({
+                  totalMs: message.thinkingDurationMs,
+                  toolMs: message.toolDurationMs,
+                })}
+              </span>
             )}
           </MessageActions>
         </div>
@@ -474,47 +251,509 @@ export const AssistantMessage = memo(function AssistantMessage({
   );
 });
 
+function formatTurnDuration({
+  totalMs,
+  toolMs,
+}: {
+  totalMs: number;
+  toolMs: number | undefined;
+}): string {
+  const duration = formatDuration(totalMs);
+  if (toolMs === undefined || toolMs < MIN_SHOWN_TOOL_MS) {
+    return t('Took {duration}', { duration });
+  }
+  return t('Took {duration} ({tools} in tools)', {
+    duration,
+    tools: formatDuration(toolMs),
+  });
+}
+
+function formatDuration(ms: number): string {
+  const totalSeconds = ms / 1000;
+  const rounded = Math.round(totalSeconds);
+  if (rounded < 60) {
+    return t('{seconds} sec', {
+      seconds:
+        totalSeconds < 10
+          ? (Math.round(totalSeconds * 10) / 10).toString()
+          : rounded.toString(),
+    });
+  }
+  return t('{minutes} min {seconds} sec', {
+    minutes: Math.floor(rounded / 60),
+    seconds: rounded % 60,
+  });
+}
+
+function MessageBlocks({
+  blocks,
+  approvalShowingId,
+  isStreaming,
+  message,
+  toolCallMeta,
+  approveGate,
+  onSendPrompt,
+  chatBusy,
+  chatFailed,
+  isAccordionOpen,
+  setIsAccordionOpen,
+  isResumed = false,
+}: {
+  blocks: MessageBlock[];
+  approvalShowingId: string | undefined;
+  isStreaming: boolean;
+  message: ChatUIMessage;
+  toolCallMeta: Record<string, ToolCallMeta>;
+  approveGate: (gateId: string, payload?: Record<string, unknown>) => void;
+  onSendPrompt?: (text: string) => void | Promise<boolean>;
+  chatBusy?: boolean | undefined;
+  chatFailed?: boolean | undefined;
+  isAccordionOpen: boolean;
+  setIsAccordionOpen: (open: boolean) => void;
+  isResumed?: boolean;
+}) {
+  const lastThinkingIdx = blocks.findLastIndex((b) => b.kind === 'thinking');
+  const lastTextIdx = blocks.findLastIndex((b) => b.kind === 'text');
+  const hasActiveDisplayCard = blocks.some(
+    (b) => b.kind === 'display-tool' && b.part.state === 'input-available',
+  );
+
+  return (
+    <>
+      {blocks.map((block, i) => {
+        const prevBlock = i > 0 ? blocks[i - 1] : null;
+        const needsSectionGap =
+          block.kind === 'thinking' && prevBlock?.kind === 'text';
+        switch (block.kind) {
+          case 'thinking': {
+            const hasTextAfter = blocks
+              .slice(i + 1)
+              .some((b) => b.kind === 'text');
+            // A skeleton after this block IS the live indicator now — let the
+            // thinking accordion settle so we don't show a shimmer pill and a
+            // skeleton at once.
+            const hasSkeletonAfter = blocks
+              .slice(i + 1)
+              .some((b) => b.kind === 'card-skeleton');
+            // A build card after this block owns the live indicator now — this
+            // is the settled discovery accordion above it, not the active one.
+            const hasBuildAfter = blocks
+              .slice(i + 1)
+              .some((b) => b.kind === 'build-plan');
+            const isMessageStreaming =
+              isStreaming &&
+              i === lastThinkingIdx &&
+              !hasActiveDisplayCard &&
+              !hasTextAfter &&
+              !hasSkeletonAfter &&
+              !hasBuildAfter;
+            const lastStep =
+              block.steps.findLast((step) => step.kind !== 'reasoning') ?? null;
+            // Collapsed view = ONLY the last segment: the last thought and the
+            // tools after it. Earlier segments live in the expanded accordion.
+            // The thought lives in the first tool's `description`, so derive the
+            // segment from that — not from `thinking-status` steps (which only
+            // exist for a dangling thought).
+            // The thought MUST come from this round's own block — never borrow
+            // a previous round's thought (the segments are isolated by text).
+            const lastSegment = getLastThinkingSegment(block.steps);
+            const lastSegmentToolSteps = lastSegment.toolSteps.filter(
+              (step) => step.part.toolCallId !== approvalShowingId,
+            );
+            const lastThinkingStatus = lastSegment.thought;
+            const segmentKey =
+              lastThinkingStatus ??
+              lastSegmentToolSteps[0]?.part.toolCallId ??
+              'segment';
+            const isLive = isLiveThinking({
+              blockIndex: i,
+              blockCount: blocks.length,
+              isStreaming: isMessageStreaming,
+              isOpen: isAccordionOpen,
+            });
+            const showLiveReasoning =
+              isLive && block.trailingReasoningText.length > 0;
+            const showLiveGroup =
+              isLive && Boolean(lastStep) && !showLiveReasoning;
+            return (
+              <div
+                key={`thinking-${i}`}
+                className={cn('py-2', needsSectionGap && 'mt-6')}
+              >
+                <ThinkingBlock
+                  thinkingSteps={block.steps}
+                  isStreaming={isMessageStreaming}
+                  thinkingDurationMs={
+                    i === lastThinkingIdx
+                      ? message.thinkingDurationMs
+                      : undefined
+                  }
+                  onOpenChange={setIsAccordionOpen}
+                />
+                <AnimatePresence initial={false}>
+                  {showLiveGroup && (
+                    <motion.div
+                      key={segmentKey}
+                      initial={{ opacity: 0 }}
+                      animate={{
+                        opacity: 1,
+                        transition: {
+                          duration: MOTION.base,
+                          ease: MOTION.easeOut,
+                        },
+                      }}
+                    >
+                      <ToolShimmerPills
+                        toolSteps={lastSegmentToolSteps}
+                        lastThinkingStatus={lastThinkingStatus}
+                      />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+                <AnimatePresence initial={false}>
+                  {showLiveReasoning && (
+                    <LiveReasoning
+                      key="live-reasoning"
+                      text={block.trailingReasoningText}
+                    />
+                  )}
+                </AnimatePresence>
+              </div>
+            );
+          }
+          case 'text': {
+            const isActiveText = isStreaming && i === lastTextIdx;
+            if (previewUtils.isLikelyDocument(block.text)) {
+              return (
+                <div key={`text-${i}`} className={cn('py-1', PROSE_CLASSES)}>
+                  <DocumentPreview
+                    markdown={block.text}
+                    streaming={isActiveText && !isResumed}
+                  />
+                </div>
+              );
+            }
+            return (
+              <div key={`text-${i}`} className={cn('py-1', PROSE_CLASSES)}>
+                {isActiveText && !isResumed ? (
+                  <StreamingText
+                    text={block.text}
+                    components={streamingPreviewComponents}
+                  />
+                ) : (
+                  <Markdown components={markdownPreviewComponents}>
+                    {block.text}
+                  </Markdown>
+                )}
+              </div>
+            );
+          }
+          case 'display-tool': {
+            const toolCompleted =
+              block.part.state === 'output-available' ||
+              block.part.state === 'output-error';
+            if (toolCompleted) {
+              return (
+                <div key={block.part.toolCallId} className="py-2">
+                  <DisplayToolCard
+                    part={block.part}
+                    onResolve={approveGate}
+                    isInteractive={false}
+                    onSendPrompt={onSendPrompt}
+                  />
+                </div>
+              );
+            }
+            return null;
+          }
+          case 'tasks':
+            return (
+              <SubagentGroup
+                key={`tasks-${block.tasks[0]?.toolCallId ?? i}`}
+                tasks={block.tasks}
+                toolCallMeta={toolCallMeta}
+                isStreaming={isStreaming}
+              />
+            );
+          case 'batch-progress':
+            return (
+              <div key={`batch-${block.toolCallId ?? i}`} className="py-2">
+                <BatchProgressCard
+                  progress={block.data}
+                  pieceName={block.pieceName}
+                  animate={isStreaming}
+                  stopped={block.stopped}
+                />
+              </div>
+            );
+          case 'memory-saved':
+            return (
+              <ChatLine
+                key={`memory-${i}`}
+                tone="muted"
+                icon={<Brain className="size-4 text-gray-9" />}
+              >
+                {t('Memory updated · {memory}', { memory: block.memory })}
+              </ChatLine>
+            );
+          case 'action-receipt':
+          case 'image':
+          case 'files':
+            return (
+              <div
+                key={`card-${block.kind}-${block.toolCallId}`}
+                className="py-2"
+              >
+                <OutcomeCard
+                  block={block}
+                  toolCallMeta={toolCallMeta}
+                  animate={isStreaming}
+                />
+              </div>
+            );
+          case 'platform-write':
+            return (
+              <div key={`platform-write-${i}`} className="py-2">
+                <PlatformWriteResult outcome={block.outcome} />
+              </div>
+            );
+          case 'card-group':
+            return (
+              <CardGroup
+                key={`card-group-${block.cards[0]?.toolCallId ?? i}`}
+                cards={block.cards}
+                toolCallMeta={toolCallMeta}
+                animate={isStreaming}
+              />
+            );
+          case 'card-skeleton':
+            return (
+              <div key={`skeleton-${block.toolCallId}`} className="py-2">
+                {block.preview ? (
+                  <ActionPreviewCard
+                    preview={block.preview}
+                    running
+                    onRun={noop}
+                    onCancel={noop}
+                  />
+                ) : (
+                  <CardSkeleton
+                    cardKind={block.cardKind}
+                    phase={block.phase}
+                    part={block.part}
+                    description={block.description}
+                  />
+                )}
+              </div>
+            );
+          case 'build-plan': {
+            const children = block.children ?? [];
+            const resultBlocks = children.filter((b) => b.kind !== 'thinking');
+            return (
+              <div key={`build-${block.buildId}`} className="py-2">
+                <FlowBuildCard
+                  buildId={block.buildId}
+                  onSendPrompt={onSendPrompt}
+                  chatBusy={chatBusy}
+                  chatFailed={chatFailed}
+                  isStreaming={isStreaming}
+                  activityBlocks={children}
+                  results={
+                    resultBlocks.length > 0 ? (
+                      <MessageBlocks
+                        blocks={resultBlocks}
+                        approvalShowingId={approvalShowingId}
+                        isStreaming={isStreaming}
+                        message={message}
+                        toolCallMeta={toolCallMeta}
+                        approveGate={approveGate}
+                        onSendPrompt={onSendPrompt}
+                        isAccordionOpen={isAccordionOpen}
+                        setIsAccordionOpen={setIsAccordionOpen}
+                      />
+                    ) : null
+                  }
+                  activity={
+                    children.length > 0 ? (
+                      <MessageBlocks
+                        blocks={children}
+                        approvalShowingId={approvalShowingId}
+                        isStreaming={isStreaming}
+                        message={message}
+                        toolCallMeta={toolCallMeta}
+                        approveGate={approveGate}
+                        onSendPrompt={onSendPrompt}
+                        isAccordionOpen={isAccordionOpen}
+                        setIsAccordionOpen={setIsAccordionOpen}
+                      />
+                    ) : null
+                  }
+                />
+              </div>
+            );
+          }
+          default:
+            return null;
+        }
+      })}
+    </>
+  );
+}
+
+function OutcomeCard({
+  block,
+  toolCallMeta,
+  animate,
+}: {
+  block: OutcomeCardBlock;
+  toolCallMeta: Record<string, ToolCallMeta>;
+  animate?: boolean;
+}) {
+  switch (block.kind) {
+    case 'action-receipt': {
+      const receipt = toolCallMeta[block.toolCallId]?.actionReceipt;
+      if (!receipt) return null;
+      return <ActionReceiptCard receipt={receipt} animate={animate} />;
+    }
+    case 'image': {
+      const image = toolCallMeta[block.toolCallId]?.image;
+      if (!image) return null;
+      return <GeneratedImageCard image={image} />;
+    }
+    case 'files': {
+      const files = toolCallMeta[block.toolCallId]?.files;
+      if (!files || files.length === 0) return null;
+      return <ProducedFiles files={files} />;
+    }
+    default:
+      return null;
+  }
+}
+
+function CardGroup({
+  cards,
+  toolCallMeta,
+  animate,
+}: {
+  cards: OutcomeCardBlock[];
+  toolCallMeta: Record<string, ToolCallMeta>;
+  animate: boolean;
+}) {
+  const failed = countFailedReceipts({ cards, toolCallMeta });
+  const receiptsOnly = cards.every((card) => card.kind === 'action-receipt');
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const open = userOpen ?? isCardGroupOpenByDefault({ cards, toolCallMeta });
+  const summary = cardMeta.join([
+    cards.length - failed > 0 &&
+      t('{count} done', { count: cards.length - failed }),
+    failed > 0 && t('{count} failed', { count: failed }),
+  ]);
+  return (
+    <div className="py-2">
+      <Collapsible open={open} onOpenChange={setUserOpen}>
+        <CollapsibleTrigger asChild>
+          <button
+            type="button"
+            className={cn(
+              'flex w-full items-center rounded-md text-start outline-none focus-visible:ring-1 focus-visible:ring-gray-8',
+              receiptsOnly
+                ? 'gap-2'
+                : 'gap-1.5 text-sm text-gray-11 transition-colors duration-(--dur-micro) ease-[ease] hover:text-gray-12',
+            )}
+          >
+            {receiptsOnly && (
+              <ChatStatusIcon
+                status={failed > 0 ? ChatStatus.FAILED : ChatStatus.DONE}
+              />
+            )}
+            <span className={cn(receiptsOnly && 'text-sm text-gray-12')}>
+              {t('chatOutcomeCount', { count: cards.length })}
+            </span>
+            {receiptsOnly && (
+              <span className="min-w-0 truncate text-[13px] leading-5 text-gray-9">
+                {summary}
+              </span>
+            )}
+            <ChevronDown
+              aria-hidden
+              className={cn(
+                'size-3.5 shrink-0 transition-[rotate] duration-(--dur-base) ease-(--ease-ap-out) motion-reduce:transition-none',
+                receiptsOnly ? 'text-gray-9' : 'opacity-50',
+                open && 'rotate-180',
+              )}
+            />
+          </button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down overflow-hidden motion-reduce:data-[state=closed]:animate-none motion-reduce:data-[state=open]:animate-none">
+          <div
+            className={cn(
+              'flex flex-col gap-2',
+              receiptsOnly ? 'mt-3' : 'mt-2',
+            )}
+          >
+            {cards.map((card, idx) => (
+              <OutcomeCard
+                key={`${card.kind}-${card.toolCallId}-${idx}`}
+                block={card}
+                toolCallMeta={toolCallMeta}
+                animate={animate}
+              />
+            ))}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </div>
+  );
+}
+
 function DisplayToolCard({
   part,
   onResolve,
   isInteractive,
+  onSendPrompt,
 }: {
   part: AnyToolPart;
   onResolve: (gateId: string, payload?: Record<string, unknown>) => void;
   isInteractive: boolean;
+  onSendPrompt?: (text: string) => void;
 }) {
   if (!chatPartUtils.isReady(part)) return null;
   const data = part.input as Record<string, unknown>;
   const toolName = chatPartUtils.getToolPartName(part);
   const parsedOutput = chatPartUtils.parseToolOutput(part);
+  if (parsedOutput.state === 'error') return null;
   const toolOutput =
     parsedOutput.state === 'success'
       ? (parsedOutput.data as Record<string, unknown>)
       : undefined;
   const toolCallId = chatPartUtils.getToolCallId(part);
+  if (toolOutput?.['notShown'] === true) return null;
 
   switch (toolName) {
-    case 'ap_show_connection_required': {
-      if (!isInteractive && toolOutput?.['dismissed'] === true) return null;
-      return (
-        <ConnectionsRequiredCard
-          connections={[data as unknown as ConnectionRequiredData]}
-          onResolve={(payload) => onResolve(toolCallId, payload)}
-          isInteractive={isInteractive}
-        />
-      );
-    }
+    case 'ap_show_connection_required':
     case 'ap_show_connection_picker': {
+      if (!isConnectionPickerData(data)) return null;
+      if (!isInteractive && toolOutput?.['dismissed'] === true) return null;
       const selectedLabel =
         typeof toolOutput?.['label'] === 'string'
           ? (toolOutput['label'] as string)
           : undefined;
       return (
         <ConnectionPickerCard
-          picker={data as unknown as ConnectionPickerData}
+          picker={data}
           onResolve={(payload) => onResolve(toolCallId, payload)}
           isInteractive={isInteractive}
           selectedConnectionLabel={selectedLabel}
+        />
+      );
+    }
+    case 'ap_show_mcp_reconnect': {
+      if (!isInteractive && toolOutput?.['dismissed'] === true) return null;
+      return (
+        <McpReconnectCard
+          reconnect={data as unknown as McpReconnectData}
+          onResolve={(payload) => onResolve(toolCallId, payload)}
+          isInteractive={isInteractive}
         />
       );
     }
@@ -532,78 +771,37 @@ function DisplayToolCard({
         />
       );
     }
+    case 'ap_show_showcase': {
+      return (
+        <ShowcaseCard
+          content={{
+            headline:
+              typeof data['headline'] === 'string' ? data['headline'] : '',
+            ...(typeof data['subhead'] === 'string'
+              ? { subhead: data['subhead'] }
+              : {}),
+            ...(data['layout'] === 'grid' || data['layout'] === 'list'
+              ? { layout: data['layout'] }
+              : {}),
+            tiles: Array.isArray(data['tiles'])
+              ? (data['tiles'] as ShowcaseTileData[])
+              : [],
+          }}
+          {...(onSendPrompt ? { onSendPrompt } : {})}
+        />
+      );
+    }
     case 'ap_show_questions': {
       const answersText =
         typeof toolOutput?.['answers'] === 'string'
           ? (toolOutput['answers'] as string)
           : undefined;
       if (!answersText) return null;
-      return <AnsweredQuestionsCard answersText={answersText} />;
+      return <AnsweredCard pairs={parseAnswerPairs(answersText)} />;
     }
     default:
       return null;
   }
 }
 
-function AnsweredQuestionsCard({ answersText }: { answersText: string }) {
-  const pairs = useMemo(() => parseAnswerPairs(answersText), [answersText]);
-  if (pairs.length === 0) return null;
-
-  return (
-    <motion.div
-      className="rounded-xl border bg-background overflow-hidden my-2"
-      initial={{ opacity: 0, scale: 0.98 }}
-      animate={{ opacity: 1, scale: 1 }}
-      transition={{ duration: 0.2 }}
-    >
-      <div className="px-4 py-3 flex items-center gap-2 border-b bg-muted/30">
-        <div className="bg-green-100 dark:bg-green-500/20 rounded-full p-1">
-          <Check className="h-3 w-3 text-green-600 dark:text-green-400" />
-        </div>
-        <span className="text-sm font-medium">{t('Your answers')}</span>
-      </div>
-      <div className="px-4 py-3 space-y-3">
-        {pairs.map((pair, i) => (
-          <div key={i}>
-            <div className="text-xs text-muted-foreground">{pair.question}</div>
-            <div className="text-sm font-medium">{pair.answer}</div>
-          </div>
-        ))}
-      </div>
-    </motion.div>
-  );
-}
-
-function StreamingCursor() {
-  return (
-    <span
-      className="inline-block w-[3px] h-[1.1em] bg-foreground/70 rounded-sm align-text-bottom ml-0.5 animate-pulse"
-      style={{ animationDuration: '3s' }}
-    />
-  );
-}
-
-function parseAnswerPairs(
-  text: string,
-): Array<{ question: string; answer: string }> {
-  return text
-    .split('\n')
-    .filter((line) => line.startsWith('- **'))
-    .map((line) => {
-      const match = line.match(/^- \*\*(.+?)\*\*\s*(.*)$/);
-      if (!match) return null;
-      return { question: match[1], answer: match[2] };
-    })
-    .filter((p): p is { question: string; answer: string } => p !== null);
-}
-
-type MessageBlock =
-  | {
-      kind: 'thinking';
-      steps: ThinkingStep[];
-      reasoningText: string;
-    }
-  | { kind: 'text'; text: string }
-  | { kind: 'display-tool'; part: AnyToolPart }
-  | { kind: 'batch-progress'; data: BatchProgressData }
-  | { kind: 'action-receipt'; toolCallId: string };
+const noop = () => undefined;

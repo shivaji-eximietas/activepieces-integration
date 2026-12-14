@@ -1,6 +1,6 @@
 import { HttpMethod } from '@activepieces/pieces-common';
 import { DynamicPropsValue, Property } from '@activepieces/pieces-framework';
-import { isNil } from '@activepieces/shared';
+import { isNil } from '@activepieces/pieces-framework';
 import { skyvernApiCall } from './client';
 import { skyvernAuth } from './auth';
 
@@ -52,6 +52,14 @@ export const workflowId = Property.Dropdown({
 			hasMore = response.length > 0;
 			page++;
 		} while (hasMore);
+
+		if (workflows.length === 0) {
+			return {
+				disabled: false,
+				options: [],
+				placeholder: 'No workflows found. Create one in Skyvern first.',
+			};
+		}
 
 		return {
 			disabled: false,

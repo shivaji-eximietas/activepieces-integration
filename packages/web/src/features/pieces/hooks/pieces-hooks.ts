@@ -1,3 +1,4 @@
+import { isNil, LocalesEnum, tryCatch } from '@activepieces/core-utils';
 import {
   PieceMetadataModel,
   PieceMetadataModelSummary,
@@ -9,15 +10,24 @@ import {
   ApEdition,
   FlowActionType,
   flowPieceUtil,
-  LocalesEnum,
+  PieceAudienceFilter,
   PieceOptionRequest,
   PlatformWithoutSensitiveData,
   FlowTriggerType,
   ApFlagId,
   ApEnvironment,
+  SuggestionType,
   TelemetryEventName,
 } from '@activepieces/shared';
-import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
+import {
+  QueryClient,
+  QueryKey,
+  useMutation,
+  usePrefetchQuery,
+  useQueries,
+  useQuery,
+  UseQueryResult,
+} from '@tanstack/react-query';
 import { t } from 'i18next';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -31,6 +41,7 @@ import {
 } from '@/features/pieces/types';
 import { flagsHooks } from '@/hooks/flags-hooks';
 import { platformHooks } from '@/hooks/platform-hooks';
+import { api } from '@/lib/api';
 import { authenticationSession } from '@/lib/authentication-session';
 
 import { piecesApi } from '../api/pieces-api';
@@ -39,6 +50,7 @@ import {
   usePieceSelectorTabs,
 } from '../stores/piece-selector-tabs-provider';
 import { pieceSearchUtils } from '../utils/piece-search-utils';
+import { pieceSelectorCustomization } from '../utils/piece-selector-customization';
 
 import { stepsHooks } from './steps-hooks';
 
@@ -62,40 +74,116 @@ type UsePieceProps = {
   name: string;
   version?: string;
   enabled?: boolean;
+  audience?: PieceAudienceFilter;
 };
 
-type UseMultiplePiecesProps = {
+type UseAvailablePieceProps = {
+  name: string;
+  projectId?: string;
+};
+
+type UsePieceNamesProps = {
   names: string[];
 };
 
+type UseMultiplePiecesProps = UsePieceNamesProps & {
+  audience?: PieceAudienceFilter;
+};
+
 type UsePiecesProps = {
+  projectId?: string;
   searchQuery?: string;
   includeHidden?: boolean;
-  includeTags?: boolean;
   isTableQuery?: boolean;
+  skipProjectFilter?: boolean;
+  suggestionType?: SuggestionType;
+  enabled?: boolean;
+  keepPreviousResults?: boolean;
+  audience?: PieceAudienceFilter;
+};
+type UsePrefetchPiecesProps = {
+  skipProjectFilter?: boolean;
 };
 type UsePiecesSearchProps = {
   searchQuery: string;
   enabled?: boolean;
   type: 'action' | 'trigger';
   shouldCaptureEvent: boolean;
+  hiddenStepTypes?: FlowActionType[];
 };
 
+export const pieceQueryKey = ({
+  name,
+  version,
+  locale,
+  audience,
+}: {
+  name: string;
+  version: string | undefined;
+  locale: string;
+  audience?: PieceAudienceFilter;
+}): QueryKey => ['piece', name, version, locale, audience];
+
 export const piecesHooks = {
-  usePiece: ({ name, version, enabled = true }: UsePieceProps) => {
+  usePiece: ({ name, version, enabled = true, audience }: UsePieceProps) => {
     const { i18n } = useTranslation();
     const query = useQuery<PieceMetadataModel, Error>({
-      queryKey: ['piece', name, version],
+      queryKey: pieceQueryKey({
+        name,
+        version,
+        locale: i18n.language,
+        audience,
+      }),
       queryFn: () =>
-        piecesApi.get({ name, version, locale: i18n.language as LocalesEnum }),
+        piecesApi.get({
+          name,
+          version,
+          locale: i18n.language as LocalesEnum,
+          audience,
+        }),
       staleTime: Infinity,
       enabled,
+      retry: (failureCount, error) => {
+        if (isPieceNotFoundError(error)) {
+          return false;
+        }
+        return failureCount < 3;
+      },
     });
     return {
       pieceModel: query.data,
       isLoading: query.isLoading,
       isSuccess: query.isSuccess,
+      isError: query.isError,
+      isNotFound: query.isError && isPieceNotFoundError(query.error),
       refetch: query.refetch,
+    };
+  },
+  useAvailablePiece: ({ name, projectId }: UseAvailablePieceProps) => {
+    const { i18n } = useTranslation();
+    const query = useQuery<PieceMetadataModel | null, Error>({
+      queryKey: ['piece-availability', name, i18n.language, projectId],
+      queryFn: async () => {
+        const { data, error } = await tryCatch(() =>
+          piecesApi.get({
+            name,
+            locale: i18n.language as LocalesEnum,
+            projectId,
+          }),
+        );
+        if (!error) {
+          return data;
+        }
+        if (isPieceNotFoundError(error)) {
+          return null;
+        }
+        throw error;
+      },
+      staleTime: Infinity,
+    });
+    return {
+      pieceModel: query.data,
+      isLoading: query.isLoading,
     };
   },
   usePieceModelForStepSettings: ({
@@ -110,30 +198,34 @@ export const piecesHooks = {
       name,
       version: exactVersion,
       enabled,
+      audience: PieceAudienceFilter.ALL,
     });
     return {
       pieceModel: pieceQuery.pieceModel,
       isLoading: pieceQuery.isLoading,
       isSuccess: pieceQuery.isSuccess,
+      isNotFound: pieceQuery.isNotFound,
       refetch: pieceQuery.refetch,
     };
   },
-  useMultiplePieces: ({ names }: UseMultiplePiecesProps) => {
+  useMultiplePieces: ({ names, audience }: UseMultiplePiecesProps) => {
     const { i18n } = useTranslation();
     return useQueries({
-      queries: names.map((name) => ({
-        queryKey: ['piece', name, undefined],
-        queryFn: () =>
-          piecesApi.get({
-            name,
-            version: undefined,
-            locale: i18n.language as LocalesEnum,
-          }),
-        staleTime: Infinity,
-      })),
+      queries: names.map((name) =>
+        latestPieceQueryOptions({ name, language: i18n.language, audience }),
+      ),
     });
   },
-  usePieceSummariesByNames: ({ names }: UseMultiplePiecesProps) => {
+  usePiecesByName: ({ names, audience }: UseMultiplePiecesProps) => {
+    const { i18n } = useTranslation();
+    return useQueries({
+      queries: names.map((name) =>
+        latestPieceQueryOptions({ name, language: i18n.language, audience }),
+      ),
+      combine: piecesByNameFromResults,
+    });
+  },
+  usePieceSummariesByNames: ({ names }: UsePieceNamesProps) => {
     const { pieces, isLoading } = piecesHooks.usePieces({});
     const summaries = useMemo(() => {
       if (!pieces) return [];
@@ -153,36 +245,52 @@ export const piecesHooks = {
     return { summary, isLoading };
   },
   usePieces: ({
+    projectId,
     searchQuery,
     includeHidden = false,
-    includeTags = false,
     isTableQuery = false,
+    skipProjectFilter = false,
+    suggestionType,
+    enabled = true,
+    keepPreviousResults = false,
+    audience,
   }: UsePiecesProps) => {
     const { i18n } = useTranslation();
     const query = useQuery<PieceMetadataModelSummary[], Error>({
-      queryKey: [
-        isTableQuery ? 'pieces-table' : 'pieces',
+      ...piecesQueryOptions({
+        projectId,
         searchQuery,
         includeHidden,
-      ],
-      queryFn: () =>
-        piecesApi.list({
-          projectId: authenticationSession.getProjectId()!,
-          searchQuery,
-          includeHidden,
-          includeTags,
-          locale: i18n.language as LocalesEnum,
-        }),
-      staleTime: searchQuery ? 0 : Infinity,
-      meta: isTableQuery
-        ? { showErrorDialog: true, loadSubsetOptions: {} }
-        : undefined,
+        isTableQuery,
+        skipProjectFilter,
+        suggestionType,
+        locale: i18n.language as LocalesEnum,
+        keepPreviousResults,
+        audience,
+      }),
+      enabled,
     });
     return {
       pieces: query.data,
       isLoading: query.isLoading,
+      isError: query.isError,
+      isLoadingError: query.isLoadingError,
+      error: query.error,
       refetch: query.refetch,
     };
+  },
+  usePrefetchPieces: ({
+    skipProjectFilter = false,
+  }: UsePrefetchPiecesProps) => {
+    const { i18n } = useTranslation();
+    usePrefetchQuery(
+      piecesQueryOptions({
+        includeHidden: false,
+        isTableQuery: false,
+        skipProjectFilter,
+        locale: i18n.language as LocalesEnum,
+      }),
+    );
   },
   usePiecesSearch: (
     props: UsePiecesSearchProps,
@@ -190,7 +298,7 @@ export const piecesHooks = {
     isLoading: boolean;
     data: CategorizedStepMetadataWithSuggestions[];
   } => {
-    const { selectedTab } = usePieceSelectorTabs();
+    const { selectedTab, selectedCustomTabId } = usePieceSelectorTabs();
     const { capture } = useTelemetry();
     const { data: environment } = flagsHooks.useFlag<ApEnvironment>(
       ApFlagId.ENVIRONMENT,
@@ -205,7 +313,12 @@ export const piecesHooks = {
       };
     }
     const piecesMetadataWithoutEmptySuggestions =
-      filterOutPiecesWithNoSuggestions(metadata);
+      filterOutPiecesWithNoSuggestions(metadata).filter(
+        (stepMetadata) =>
+          !(props.hiddenStepTypes ?? []).some(
+            (hiddenType) => hiddenType === stepMetadata.type,
+          ),
+      );
 
     const pinnedPieces = getPinnedPieces(
       piecesMetadataWithoutEmptySuggestions,
@@ -278,6 +391,39 @@ export const piecesHooks = {
           isLoading: false,
           data: [],
         };
+      case PieceSelectorTabType.CUSTOM: {
+        const customTab = pieceSelectorCustomization.getCustomTab({
+          config: platform.pieceSelectorConfig,
+          customTabId: selectedCustomTabId,
+        });
+        const categories: CategorizedStepMetadataWithSuggestions[] = [];
+        const flatPieces = getPinnedPieces(
+          piecesMetadataWithoutEmptySuggestions,
+          customTab?.pieceNames ?? [],
+        );
+        if (flatPieces.length > 0) {
+          categories.push({
+            title: customTab?.title ?? t('All'),
+            metadata: flatPieces,
+          });
+        }
+        for (const section of customTab?.sections ?? []) {
+          const sectionPieces = getPinnedPieces(
+            piecesMetadataWithoutEmptySuggestions,
+            section.pieceNames,
+          );
+          if (sectionPieces.length > 0) {
+            categories.push({
+              title: section.title,
+              metadata: sectionPieces,
+            });
+          }
+        }
+        return {
+          isLoading: false,
+          data: categories,
+        };
+      }
       case PieceSelectorTabType.APPS: {
         const popularAppsCategory = {
           ...popularCategory,
@@ -364,6 +510,24 @@ export const piecesHooks = {
       isLoading: query.isLoading,
     };
   },
+  useLatestPieceVersion: (pieceName: string | undefined) => {
+    const { i18n } = useTranslation();
+    const query = useQuery<
+      PieceMetadataModelSummary[],
+      Error,
+      Map<string, string>
+    >({
+      ...piecesQueryOptions({
+        includeHidden: false,
+        isTableQuery: false,
+        skipProjectFilter: false,
+        locale: i18n.language as LocalesEnum,
+      }),
+      enabled: !isNil(pieceName),
+      select: latestVersionByPieceName,
+    });
+    return isNil(pieceName) ? undefined : query.data?.get(pieceName);
+  },
   usePieceForEmbeddingConnection: ({
     pieceName,
     connectionExternalId,
@@ -376,7 +540,7 @@ export const piecesHooks = {
       queryFn: async () => {
         const appConnection = (
           await appConnectionsApi.list({
-            pieceName,
+            pieceName: [pieceName],
             limit: 1,
             projectId: authenticationSession.getProjectId()!,
           })
@@ -411,6 +575,9 @@ export const piecesMutations = {
     });
   },
 };
+
+const isPieceNotFoundError = (error: unknown) =>
+  api.isError(error) && error.response?.status === 404;
 
 const filterOutPiecesWithNoSuggestions = (
   stepsMetadata: StepMetadataWithSuggestions[],
@@ -475,6 +642,12 @@ const getExploreTabContent = (
   const loopPiece = queryResult.find(
     (piece) => piece.type === FlowActionType.LOOP_ON_ITEMS,
   );
+  const aiRouterPiece = queryResult.find(
+    (piece) => piece.type === FlowActionType.AI_ROUTER,
+  );
+  const processInBatchesPiece = queryResult.find(
+    (piece) => piece.type === FlowActionType.PROCESS_IN_BATCHES,
+  );
 
   if (highlightedPieces.length > 0) {
     hightlightedPiecesCategory.metadata.push(...highlightedPieces);
@@ -483,12 +656,22 @@ const getExploreTabContent = (
   if (branchPiece) {
     hightlightedPiecesCategory.metadata.splice(0, 0, branchPiece);
   }
+  if (aiRouterPiece) {
+    hightlightedPiecesCategory.metadata.splice(1, 0, aiRouterPiece);
+  }
 
   if (codePiece) {
     hightlightedPiecesCategory.metadata.splice(3, 0, codePiece);
   }
   if (loopPiece) {
     hightlightedPiecesCategory.metadata.splice(5, 0, loopPiece);
+  }
+  if (processInBatchesPiece) {
+    hightlightedPiecesCategory.metadata.splice(
+      loopPiece ? 6 : 5,
+      0,
+      processInBatchesPiece,
+    );
   }
   if (pinnedPieces.length > 0) {
     hightlightedPiecesCategory.metadata = [
@@ -499,3 +682,130 @@ const getExploreTabContent = (
 
   return [popularCategory, hightlightedPiecesCategory];
 };
+
+function latestPieceQueryOptions({
+  name,
+  language,
+  audience,
+}: {
+  name: string;
+  language: string;
+  audience?: PieceAudienceFilter;
+}) {
+  return {
+    queryKey: pieceQueryKey({
+      name,
+      version: undefined,
+      locale: language,
+      audience,
+    }),
+    queryFn: () =>
+      piecesApi.get({
+        name,
+        version: undefined,
+        locale: Object.values(LocalesEnum).find(
+          (locale) => locale === language,
+        ),
+        audience,
+      }),
+    staleTime: Infinity,
+  };
+}
+
+function piecesByNameFromResults(
+  results: UseQueryResult<PieceMetadataModel>[],
+): Map<string, PieceMetadataModel> {
+  return new Map(
+    results
+      .map((result) => result.data)
+      .filter((piece) => piece !== undefined)
+      .map((piece) => [piece.name, piece]),
+  );
+}
+
+function invalidatePieceCaches(queryClient: QueryClient): Promise<void[]> {
+  const pieceDerivedQueryKeys = [
+    ['pieces'],
+    ['pieces-table'],
+    ['pieces-metadata'],
+    ['piece'],
+    ['piece-availability'],
+  ];
+  return Promise.all(
+    pieceDerivedQueryKeys.map((queryKey) =>
+      queryClient.invalidateQueries({ queryKey }),
+    ),
+  );
+}
+
+export const pieceCacheUtils = { invalidatePieceCaches };
+
+function latestVersionByPieceName(
+  pieces: PieceMetadataModelSummary[],
+): Map<string, string> {
+  return new Map(pieces.map((piece) => [piece.name, piece.version]));
+}
+
+function piecesQueryOptions({
+  projectId,
+  searchQuery,
+  includeHidden,
+  isTableQuery,
+  skipProjectFilter,
+  suggestionType,
+  locale,
+  keepPreviousResults = false,
+  audience,
+}: {
+  projectId?: string;
+  searchQuery?: string;
+  includeHidden: boolean;
+  isTableQuery: boolean;
+  skipProjectFilter: boolean;
+  suggestionType?: SuggestionType;
+  locale: LocalesEnum;
+  keepPreviousResults?: boolean;
+  audience?: PieceAudienceFilter;
+}) {
+  const queriedProjectId = skipProjectFilter
+    ? undefined
+    : projectId ?? authenticationSession.getProjectId() ?? undefined;
+  return {
+    queryKey: [
+      isTableQuery ? 'pieces-table' : 'pieces',
+      queriedProjectId,
+      searchQuery,
+      includeHidden,
+      skipProjectFilter,
+      suggestionType,
+      locale,
+      audience,
+    ],
+    queryFn: () =>
+      piecesApi.list({
+        projectId: queriedProjectId,
+        searchQuery,
+        includeHidden,
+        suggestionType,
+        locale,
+        audience,
+      }),
+    staleTime: searchQuery ? SEARCH_RESULTS_STALE_TIME_MS : Infinity,
+    ...(keepPreviousResults
+      ? {
+          placeholderData: (
+            previousPieces: PieceMetadataModelSummary[] | undefined,
+            previousQuery: { queryKey: QueryKey } | undefined,
+          ) =>
+            previousQuery?.queryKey[PROJECT_ID_KEY_INDEX] === queriedProjectId
+              ? previousPieces
+              : undefined,
+        }
+      : {}),
+  };
+}
+
+const SEARCH_RESULTS_STALE_TIME_MS = 5 * 60 * 1000;
+const PROJECT_ID_KEY_INDEX = 1;
+
+export const pieceQueryOptions = { latest: latestPieceQueryOptions };

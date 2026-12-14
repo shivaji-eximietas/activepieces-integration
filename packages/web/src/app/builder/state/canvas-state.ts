@@ -1,4 +1,5 @@
-import { FlowTriggerType, isNil } from '@activepieces/shared';
+import { isNil } from '@activepieces/core-utils';
+import { FlowTriggerType } from '@activepieces/shared';
 import { StoreApi } from 'zustand';
 
 import { RightSideBarType } from '@/app/builder/types';
@@ -17,6 +18,8 @@ export type CanvasState = {
   hideTestWidget: boolean;
   rightSidebar: RightSideBarType;
   selectedStep: string | null;
+  pieceVersionDialogStepName: string | null;
+  setPieceVersionDialogStepName: (stepName: string | null) => void;
   activeDraggingStep: string | null;
   selectedBranchIndex: number | null;
   userManuallySelectedStepDuringRun: boolean;
@@ -87,6 +90,9 @@ export const createCanvasState = (
     readonly: initialState.readonly,
     hideTestWidget: initialState.hideTestWidget ?? false,
     selectedStep: initiallySelectedStep,
+    pieceVersionDialogStepName: null,
+    setPieceVersionDialogStepName: (stepName: string | null) =>
+      set({ pieceVersionDialogStepName: stepName }),
     activeDraggingStep: null,
     rightSidebar:
       initiallySelectedStep && !isEmptyTriggerInitiallySelected
@@ -130,19 +136,14 @@ export const createCanvasState = (
             ? RightSideBarType.NONE
             : RightSideBarType.PIECE_SETTINGS;
 
-        const isEmptyTrigger =
-          selectedStep === 'trigger' &&
-          state.flowVersion.trigger.type === FlowTriggerType.EMPTY;
-
         const userPickedDifferentStepDuringRun =
           !options?.fromAutoFocus &&
           !isNil(state.run) &&
           state.selectedStep !== selectedStep;
 
         return {
-          openedPieceSelectorStepNameOrAddButtonId: isEmptyTrigger
-            ? 'trigger'
-            : null,
+          openedPieceSelectorStepNameOrAddButtonId: null,
+          pieceVersionDialogStepName: null,
           selectedStep,
           rightSidebar,
           selectedBranchIndex: null,

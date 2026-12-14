@@ -6,11 +6,12 @@ import {
   propsValidation,
 } from '@activepieces/pieces-common';
 import { generateVideoSchema } from '../schemas';
-import { isEmpty } from '@activepieces/shared';
+import { isEmpty } from '@activepieces/pieces-framework';
 
 export const generateVideo = createAction({
   auth: vadooAiAuth,
   name: 'generate_video',
+  classification: 'WRITE',
   displayName: 'Generate Video',
   description: 'Create an AI-generated video from parameters',
   audience: 'both',

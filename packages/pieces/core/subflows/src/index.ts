@@ -1,17 +1,18 @@
 import { createPiece, PieceAuth } from '@activepieces/pieces-framework';
 import { callFlow } from './lib/actions/call-flow';
+import { streamCsvToSubflows } from './lib/actions/stream-csv-to-flow';
 import { callableFlow } from './lib/triggers/callable-flow';
 import { response } from './lib/actions/respond';
-import { PieceCategory } from '@activepieces/shared';
+import { PieceCategory } from '@activepieces/pieces-framework';
 
 export const flows = createPiece({
   displayName: 'Sub Flows',
-  description: 'Trigger and call another sub flow.',
+  description: 'Call other flows and return their results.',
   auth: PieceAuth.None(),
-  minimumSupportedRelease: '0.82.0',
+  minimumSupportedRelease: '0.95.0',
   categories: [PieceCategory.CORE, PieceCategory.FLOW_CONTROL],
   logoUrl: 'https://cdn.activepieces.com/pieces/new-core/subflows.svg',
   authors: ['hazemadelkhalel'],
-  actions: [callFlow, response],
+  actions: [callFlow, streamCsvToSubflows, response],
   triggers: [callableFlow],
 });

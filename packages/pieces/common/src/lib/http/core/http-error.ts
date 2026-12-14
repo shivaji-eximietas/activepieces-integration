@@ -1,12 +1,10 @@
-import { AxiosError } from 'axios';
-
 export class HttpError extends Error {
   private readonly status: number;
   private readonly responseBody: unknown;
 
-  constructor(private readonly requestBody: unknown, err: AxiosError) {
-    const status = err?.response?.status || 500;
-    const responseBody = Buffer.isBuffer(err?.response?.data) ? err?.response?.data.toString() : err?.response?.data;
+  constructor(private readonly requestBody: unknown, params: HttpErrorParams) {
+    const status = params.status || 500;
+    const responseBody = Buffer.isBuffer(params.responseBody) ? params.responseBody.toString() : params.responseBody;
 
     super(
       JSON.stringify({
@@ -49,3 +47,40 @@ export class HttpError extends Error {
     };
   }
 }
+
+export function toFailsafeOutput({ error, requestBody }: FailsafeOutputParams) {
+  if (error instanceof HttpError) {
+    return error.errorMessage();
+  }
+  return {
+    response: {
+      status: 0,
+      body: describeError(error),
+    },
+    request: {
+      body: requestBody,
+    },
+  };
+}
+
+function describeError(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return String(error);
+  }
+  const cause = error.cause;
+  if (!(cause instanceof Error)) {
+    return error.message;
+  }
+  const code = 'code' in cause && typeof cause.code === 'string' ? `${cause.code}: ` : '';
+  return `${error.message} (${code}${cause.message})`;
+}
+
+export type HttpErrorParams = {
+  status: number;
+  responseBody: unknown;
+};
+
+export type FailsafeOutputParams = {
+  error: unknown;
+  requestBody: unknown;
+};

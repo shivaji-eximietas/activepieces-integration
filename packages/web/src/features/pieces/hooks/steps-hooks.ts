@@ -1,27 +1,25 @@
+import { LocalesEnum, isNil } from '@activepieces/core-utils';
 import {
   FlowAction,
   FlowActionType,
   FlowTriggerType,
-  LocalesEnum,
+  PieceAudienceFilter,
   SuggestionType,
   FlowTrigger,
-  isNil,
 } from '@activepieces/shared';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
+import { aiProviderQueries } from '@/features/platform-admin/hooks/ai-provider-hooks';
 import { authenticationSession } from '@/lib/authentication-session';
 
 import { piecesApi } from '../api/pieces-api';
 import {
+  PrimitiveStepMetadata,
   StepMetadataWithActionOrTriggerOrAgentDisplayName,
   StepMetadataWithSuggestions,
 } from '../types';
-import {
-  CORE_ACTIONS_METADATA,
-  CORE_STEP_METADATA,
-  stepUtils,
-} from '../utils/step-utils';
+import { stepUtils } from '../utils/step-utils';
 
 export const stepsHooks = {
   useStepMetadata: ({ step }: UseStepMetadata) => {
@@ -55,17 +53,34 @@ export const stepsHooks = {
       }),
     });
   },
-  useAllStepsMetadata: ({ searchQuery, type, enabled }: UseMetadataProps) => {
+  useAllStepsMetadata: ({
+    searchQuery,
+    type,
+    enabled,
+    audience,
+  }: UseMetadataProps) => {
     const { i18n } = useTranslation();
+    const projectId = authenticationSession.getProjectId() ?? undefined;
+    const { data: aiProviders } = aiProviderQueries.useProjectAiProviders();
+    const aiRouterEnabled = stepUtils.hasAiRouterProvider(aiProviders);
     const query = useQuery<StepMetadataWithSuggestions[], Error>({
-      queryKey: ['pieces-metadata', searchQuery, type],
+      queryKey: [
+        'pieces-metadata',
+        searchQuery,
+        type,
+        projectId,
+        i18n.language,
+        aiRouterEnabled,
+        audience,
+      ],
       queryFn: async () => {
         const pieces = await piecesApi.list({
-          projectId: authenticationSession.getProjectId()!,
+          projectId,
           searchQuery,
           suggestionType:
             type === 'action' ? SuggestionType.ACTION : SuggestionType.TRIGGER,
           locale: i18n.language as LocalesEnum,
+          audience,
         });
 
         const filteredPiecesBySuggestionType = pieces.filter(
@@ -88,9 +103,13 @@ export const stepsHooks = {
 
         switch (type) {
           case 'action': {
-            const filteredCoreActions = CORE_ACTIONS_METADATA.filter((step) =>
-              passSearch(searchQuery, step),
-            );
+            const filteredCoreActions = stepUtils
+              .coreActionsMetadata()
+              .filter(
+                (step) =>
+                  aiRouterEnabled || step.type !== FlowActionType.AI_ROUTER,
+              )
+              .filter((step) => passSearch(searchQuery, step));
             return [...filteredCoreActions, ...piecesMetadata];
           }
           case 'trigger':
@@ -109,15 +128,32 @@ export const stepsHooks = {
 };
 function passSearch(
   searchQuery: string | undefined,
-  data: (typeof CORE_STEP_METADATA)[keyof typeof CORE_STEP_METADATA],
+  data: PrimitiveStepMetadata,
 ) {
   if (!searchQuery) {
     return true;
   }
-  return JSON.stringify({ data })
+  return JSON.stringify({
+    data,
+    aliases: CORE_ACTION_SEARCH_ALIASES[data.type],
+  })
     .toLowerCase()
-    .includes(searchQuery?.toLowerCase());
+    .includes(searchQuery.toLowerCase());
 }
+
+const CORE_ACTION_SEARCH_ALIASES: Partial<
+  Record<PrimitiveStepMetadata['type'], string[]>
+> = {
+  [FlowActionType.PROCESS_IN_BATCHES]: [
+    'loop',
+    'bulk',
+    'batch',
+    'parallel',
+    'iterate',
+    'foreach',
+  ],
+  [FlowActionType.LOOP_ON_ITEMS]: ['bulk', 'iterate', 'foreach', 'each'],
+};
 
 type UseStepMetadata = {
   step: FlowAction | FlowTrigger | undefined;
@@ -127,6 +163,7 @@ type UseMetadataProps = {
   searchQuery: string;
   enabled?: boolean;
   type: 'action' | 'trigger';
+  audience?: PieceAudienceFilter;
 };
 
 const getQueryKeyForStepMetadata = (

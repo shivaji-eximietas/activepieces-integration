@@ -2,46 +2,39 @@ import { createAction, Property } from '@activepieces/pieces-framework';
 import { HttpMethod, httpClient } from '@activepieces/pieces-common';
 import { telegramCommons } from '../common';
 import { telegramBotAuth } from '../..';
-import {
-  assertNotNullOrUndefined,
-  ExecutionType,
-} from '@activepieces/shared';
+import { assertNotNullOrUndefined } from '@activepieces/pieces-framework';
+import { ExecutionType } from '@activepieces/pieces-framework';
+import { requestApprovalMessageActionOutputSchema } from '../output-schemas';
 
 export const telegramRequestApprovalMessageAction = createAction({
   auth: telegramBotAuth,
   name: 'request_approval_message',
+  classification: 'WRITE',
   displayName: 'Request Approval Message',
   description:
     'Send an approval message to a chat and wait until the message is approved or disapproved',
   audience: 'both',
-  aiMetadata: { description: 'Sends a message with Approve and Disapprove buttons to a chat and pauses the flow until a recipient clicks one, then resumes with the decision. Use as a human approval gate before a sensitive downstream step. Not idempotent: each call sends a new message and opens a new pause/wait.', idempotent: false },
+  aiMetadata: { description: 'Sends a message with a single button linking to a confirmation page where the recipient chooses Approve or Disapprove, then pauses the flow until they respond and resumes with the decision. Use as a human approval gate before a sensitive downstream step. Not idempotent: each call sends a new message and opens a new pause/wait.', idempotent: false },
+  propertyGroups: [
+    { key: 'send_to', display: 'section', label: 'Send to', icon: 'send', props: ['instructions', 'chat_id'] },
+    { key: 'message', display: 'section', label: 'Message', icon: 'text', props: ['parse_mode', 'message', 'instructions_format'] },
+  ],
   props: {
-    instructions: telegramCommons.chatIdInstructions(),
-    chat_id: telegramCommons.chatIdProp(),
+    instructions: telegramCommons.form.chatIdInstructions(),
+    chat_id: telegramCommons.form.chatIdProp(),
     message: Property.LongText({
       displayName: 'Message',
-      description: 'The approval message to be sent',
+      description: 'Sent with a Review & Respond button that opens the approval page.',
       required: true,
     }),
-    parse_mode: telegramCommons.parseModeProp(),
-    approve_button_text: Property.ShortText({
-      displayName: 'Approve Button Text',
-      description: 'Text for the approve button',
-      required: false,
-      defaultValue: 'Approve',
-    }),
-    disapprove_button_text: Property.ShortText({
-      displayName: 'Disapprove Button Text',
-      description: 'Text for the disapprove button',
-      required: false,
-      defaultValue: 'Disapprove',
-    }),
+    parse_mode: telegramCommons.form.parseModeProp(),
+    instructions_format: telegramCommons.form.formatLinkInstructions(),
   },
+  outputSchema: requestApprovalMessageActionOutputSchema,
   async run(context) {
     if (context.executionType === ExecutionType.BEGIN) {
       const token = context.auth.secret_text;
-      const { chat_id, message, parse_mode, approve_button_text, disapprove_button_text } =
-        context.propsValue;
+      const { chat_id, message, parse_mode } = context.propsValue;
 
       assertNotNullOrUndefined(token, 'token');
       assertNotNullOrUndefined(message, 'message');
@@ -51,14 +44,11 @@ export const telegramRequestApprovalMessageAction = createAction({
       const waitpoint = await context.run.createWaitpoint({
         type: 'WEBHOOK',
       });
-      const approvalLink = waitpoint.buildResumeUrl({
-        queryParams: { action: 'approve', chat_id },
-      });
-      const disapprovalLink = waitpoint.buildResumeUrl({
-        queryParams: { action: 'disapprove', chat_id },
-      });
+      const confirmationLink = `${waitpoint.publicResumeUrl ?? waitpoint.resumeUrl}/confirm?chat_id=${encodeURIComponent(chat_id)}`;
 
-      // Send message with inline keyboard buttons
+      // Send message with a single button opening the confirmation page (the recipient
+      // chooses Approve/Disapprove there). A single link keeps the message-preview
+      // prefetch from consuming the waitpoint.
       const response = await httpClient.sendRequest<{
         ok: boolean;
         result: { message_id: number };
@@ -73,12 +63,8 @@ export const telegramRequestApprovalMessageAction = createAction({
             inline_keyboard: [
               [
                 {
-                  text: approve_button_text || 'Approve',
-                  url: approvalLink,
-                },
-                {
-                  text: disapprove_button_text || 'Disapprove',
-                  url: disapprovalLink,
+                  text: 'Review & Respond',
+                  url: confirmationLink,
                 },
               ],
             ],

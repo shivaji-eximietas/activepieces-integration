@@ -1,5 +1,5 @@
-import { BOTH_CLIENT_CREDENTIALS_AND_AUTHORIZATION_CODE, OAuth2GrantType } from '@activepieces/shared';
-import { z } from 'zod';
+import { BOTH_CLIENT_CREDENTIALS_AND_AUTHORIZATION_CODE, OAuth2GrantType } from '@activepieces/core-piece-types';
+import * as z from "zod/mini";
 import { ShortTextProperty } from '../input/text-property';
 import { SecretTextProperty } from './secret-text-property';
 import { BasePieceAuthSchema } from './common';
@@ -35,17 +35,32 @@ export type OAuth2Props = {
 type OAuthPropsValue<T extends OAuth2Props> = StaticPropsValue<T>;
 
 
+export const OAuth2Discovery = z.object({
+  serverUrlProp: z.string(),
+  authUrlProp: z.string(),
+  tokenUrlProp: z.string(),
+  scopesProp: z.optional(z.string()),
+})
+
+export type OAuth2Discovery = {
+  serverUrlProp: string
+  authUrlProp: string
+  tokenUrlProp: string
+  scopesProp?: string
+}
+
 const OAuth2ExtraProps = z.object({
-  props: z.record(z.string(), OAuthProp).optional(),
+  props: z.optional(z.record(z.string(), OAuthProp)),
   authUrl: z.string(),
   tokenUrl: z.string(),
   scope: z.array(z.string()),
-  prompt: z.union([z.literal('none'), z.literal('consent'), z.literal('login'), z.literal('omit')]).optional(),
-  pkce: z.boolean().optional(),
-  pkceMethod: z.union([z.literal('plain'), z.literal('S256')]).optional(),
-  authorizationMethod: z.nativeEnum(OAuth2AuthorizationMethod).optional(),
-  grantType: z.union([z.nativeEnum(OAuth2GrantType), z.literal(BOTH_CLIENT_CREDENTIALS_AND_AUTHORIZATION_CODE)]).optional(),
-  extra: z.record(z.string(), z.string()).optional(),
+  prompt: z.optional(z.union([z.literal('none'), z.literal('consent'), z.literal('login'), z.literal('omit')])),
+  pkce: z.optional(z.boolean()),
+  pkceMethod: z.optional(z.union([z.literal('plain'), z.literal('S256')])),
+  authorizationMethod: z.optional(z.enum(OAuth2AuthorizationMethod)),
+  grantType: z.optional(z.union([z.enum(OAuth2GrantType), z.literal(BOTH_CLIENT_CREDENTIALS_AND_AUTHORIZATION_CODE)])),
+  extra: z.optional(z.record(z.string(), z.string())),
+  discovery: z.optional(OAuth2Discovery),
 })
 
 type OAuth2ExtraProps = {
@@ -59,11 +74,12 @@ type OAuth2ExtraProps = {
   authorizationMethod?: OAuth2AuthorizationMethod
   grantType?: OAuth2GrantType | typeof BOTH_CLIENT_CREDENTIALS_AND_AUTHORIZATION_CODE
   extra?: Record<string, string>,
+  discovery?: OAuth2Discovery
 }
 
 export const OAuth2PropertyValue = z.object({
   access_token: z.string(),
-  props: OAuth2Props.optional(),
+  props: z.optional(OAuth2Props),
   data: z.record(z.string(), z.any())
 })
 

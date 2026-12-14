@@ -2,25 +2,31 @@ import React, { Suspense } from 'react';
 
 import { PageTitle } from '@/app/components/page-title';
 import { RouteLoadingBar } from '@/components/custom/route-loading-bar';
+import { lazyWithRetry } from '@/lib/lazy-with-retry';
+import { shellHandles } from '@/lib/shell-handle';
 
-import { ProjectDashboardLayout } from '../components/project-layout';
 import { TemplateDetailsWrapper } from '../guards/template-details-wrapper';
 
 import NotFoundPage from './404-page';
 import AuthenticatePage from './authenticate';
 import { EmbedPage } from './embed';
 import { EmbeddedConnectionDialog } from './embed/embedded-connection-dialog';
+import { EmbeddedMcpAuthorizeDialog } from './embed/embedded-mcp-authorize-dialog';
+import { EmbeddedMcpSettingsDialog } from './embed/embedded-mcp-settings-dialog';
 import { McpAuthorizePage } from './mcp-authorize';
 import { RedirectPage } from './redirect';
 
-const ChatPage = React.lazy(() =>
-  import('./chat').then((m) => ({ default: m.ChatPage })),
+const ChatPage = lazyWithRetry(
+  () => import('./chat').then((m) => ({ default: m.ChatPage })),
+  'public-chat',
 );
-const FormPage = React.lazy(() =>
-  import('./forms').then((m) => ({ default: m.FormPage })),
+const FormPage = lazyWithRetry(
+  () => import('./forms').then((m) => ({ default: m.FormPage })),
+  'public-form',
 );
-const TemplatesPage = React.lazy(() =>
-  import('./templates').then((m) => ({ default: m.TemplatesPage })),
+const TemplatesPage = lazyWithRetry(
+  () => import('./templates').then((m) => ({ default: m.TemplatesPage })),
+  'public-templates',
 );
 
 function SuspenseWrapper({ children }: { children: React.ReactNode }) {
@@ -37,24 +43,16 @@ export const publicRoutes = [
     element: <EmbeddedConnectionDialog></EmbeddedConnectionDialog>,
   },
   {
+    path: '/embed/mcp',
+    element: <EmbeddedMcpSettingsDialog></EmbeddedMcpSettingsDialog>,
+  },
+  {
+    path: '/embed/mcp-authorize',
+    element: <EmbeddedMcpAuthorizeDialog></EmbeddedMcpAuthorizeDialog>,
+  },
+  {
     path: '/authenticate',
     element: <AuthenticatePage />,
-  },
-  {
-    path: '/templates',
-    element: (
-      <ProjectDashboardLayout>
-        <PageTitle title="Templates">
-          <SuspenseWrapper>
-            <TemplatesPage />
-          </SuspenseWrapper>
-        </PageTitle>
-      </ProjectDashboardLayout>
-    ),
-  },
-  {
-    path: '/templates/:templateId',
-    element: <TemplateDetailsWrapper />,
   },
   {
     path: '/forms/:flowId',
@@ -95,5 +93,24 @@ export const publicRoutes = [
         <NotFoundPage />
       </PageTitle>
     ),
+  },
+];
+
+export const templateRoutes = [
+  {
+    path: '/templates',
+    handle: shellHandles.publicProject,
+    element: (
+      <PageTitle title="Templates">
+        <SuspenseWrapper>
+          <TemplatesPage />
+        </SuspenseWrapper>
+      </PageTitle>
+    ),
+  },
+  {
+    path: '/templates/:templateId',
+    handle: shellHandles.templateDetails,
+    element: <TemplateDetailsWrapper />,
   },
 ];

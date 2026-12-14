@@ -1,6 +1,12 @@
+import path from 'node:path'
+import { ensureTrailingSlash, isNil, PlatformId, ProjectId } from '@activepieces/core-utils'
 import { ContextVersion } from '@activepieces/pieces-framework'
-import { BeginExecuteFlowOperation, DEFAULT_MCP_DATA, EngineGenericError, ExecutePropsOptions, ExecuteToolOperation, ExecuteTriggerOperation, ExecutionState, ExecutionType, flowStructureUtil, FlowVersionState, PlatformId, Project, ProjectId, ResumeExecuteFlowOperation, ResumePayload, RunEnvironment, StreamStepProgress, TriggerHookType } from '@activepieces/shared'
+import { BaseEngineOperation, BeginExecuteFlowOperation, DEFAULT_MCP_DATA, EngineGenericError, ExecutePropsOptions, ExecuteTriggerOperation, ExecutionState, ExecutionType, flowStructureUtil, FlowTrigger, FlowVersionState, Project, ResumeExecuteFlowOperation, ResumePayload, RunEnvironment, StreamStepProgress, TriggerHookType } from '@activepieces/shared'
+import { retryFetch } from '../../api/retry-fetch'
+import { SharedScriptSession } from '../../core/code/shared-script-session'
+import { operationScope } from '../../helper/operation-scope'
 import { createPropsResolver, PropsResolver } from '../../variables/props-resolver'
+import { scriptEvaluator } from '../../variables/script-evaluator'
 
 type RetryConstants = {
     maxAttempts: number
@@ -25,10 +31,12 @@ type EngineConstantsParams = {
     resumePayload?: ResumePayload
     runEnvironment?: RunEnvironment
     stepNameToTest?: string
+    entryStepName?: string
     logsFileId?: string
     timeoutInSeconds: number
     platformId: PlatformId
     stepNames: string[]
+    actionRunMode?: boolean
 }
 
 const DEFAULT_RETRY_CONSTANTS: RetryConstants = {
@@ -65,15 +73,18 @@ export class EngineConstants {
     public readonly resumePayload?: ResumePayload
     public readonly runEnvironment?: RunEnvironment
     public readonly stepNameToTest?: string
+    public readonly entryStepName?: string
     public readonly logsFileId?: string
     public readonly stepNames: string[] = []
+    public readonly actionRunMode: boolean
     private project: Project | null = null
+    private scriptSession: SharedScriptSession | null = null
 
     public get isRunningApTests(): boolean {
         return EngineConstants.TEST_MODE
     }
 
-    public get isTestFlow(): boolean {
+    public get isStreamingToBuilder(): boolean {
         return this.streamStepProgress === StreamStepProgress.WEBSOCKET
     }
 
@@ -109,116 +120,75 @@ export class EngineConstants {
         this.resumePayload = params.resumePayload
         this.runEnvironment = params.runEnvironment
         this.stepNameToTest = params.stepNameToTest
+        this.entryStepName = params.entryStepName
         this.logsFileId = params.logsFileId
         this.platformId = params.platformId
         this.timeoutInSeconds = params.timeoutInSeconds
         this.stepNames = params.stepNames
+        this.actionRunMode = params.actionRunMode ?? false
     }
-  
+
     public static fromExecuteFlowInput(input: ResolvedExecuteFlowOperation): EngineConstants {
         return new EngineConstants({
-            flowId: input.flowVersion.flowId,
-            flowVersionId: input.flowVersion.id,
-            flowVersionState: input.flowVersion.state,
-            triggerPieceName: input.flowVersion.trigger.settings.pieceName,
+            ...sharedFields(input),
+            ...flowFields(input.flowVersion),
             flowRunId: input.flowRunId,
-            publicApiUrl: input.publicApiUrl,
             internalApiUrl: input.internalApiUrl,
-            retryConstants: DEFAULT_RETRY_CONSTANTS,
-            engineToken: input.engineToken,
-            projectId: input.projectId,
             streamStepProgress: input.streamStepProgress,
             workerHandlerId: input.workerHandlerId ?? null,
             httpRequestId: input.httpRequestId ?? null,
             resumePayload: input.executionType === ExecutionType.RESUME ? input.resumePayload : undefined,
             runEnvironment: input.runEnvironment,
             stepNameToTest: input.stepNameToTest ?? undefined,
+            entryStepName: input.entryStepName,
             logsFileId: input.logsFileId,
-            timeoutInSeconds: input.timeoutInSeconds,
-            platformId: input.platformId,
-            stepNames: flowStructureUtil.getAllSteps(input.flowVersion.trigger).map((step) => step.name),
         })
     }
 
-    public static fromExecuteActionInput(input: ExecuteToolOperation): EngineConstants {
+    public static fromExecuteActionInput(input: BaseEngineOperation & { flowVersionId?: string }): EngineConstants {
         return new EngineConstants({
-            flowId: DEFAULT_MCP_DATA.flowId,
-            flowVersionId: DEFAULT_MCP_DATA.flowVersionId,
-            flowVersionState: DEFAULT_MCP_DATA.flowVersionState,
-            triggerPieceName: DEFAULT_MCP_DATA.triggerPieceName,
+            ...sharedFields(input),
+            ...flowFields(undefined),
+            flowVersionId: input.flowVersionId ?? DEFAULT_MCP_DATA.flowVersionId,
             flowRunId: DEFAULT_MCP_DATA.flowRunId,
-            publicApiUrl: input.publicApiUrl,
-            internalApiUrl: addTrailingSlashIfMissing(input.internalApiUrl),
-            retryConstants: DEFAULT_RETRY_CONSTANTS,
-            engineToken: input.engineToken,
-            projectId: input.projectId,
-            streamStepProgress: StreamStepProgress.NONE,
-            workerHandlerId: null,
-            httpRequestId: null,
-            resumePayload: undefined,
-            runEnvironment: undefined,
-            stepNameToTest: undefined,
-            timeoutInSeconds: input.timeoutInSeconds,
-            platformId: input.platformId,
-            stepNames: [],
+            actionRunMode: true,
         })
     }
 
     public static fromExecutePropertyInput(input: Omit<ExecutePropsOptions, 'piece'> & { pieceName: string, pieceVersion: string }): EngineConstants {
+        const flow = flowFields(input.flowVersion)
         return new EngineConstants({
-            flowId: input.flowVersion?.flowId ?? DEFAULT_MCP_DATA.flowId,
-            flowVersionId: input.flowVersion?.id ?? DEFAULT_MCP_DATA.flowVersionId,
-            flowVersionState: input.flowVersion?.state ?? DEFAULT_MCP_DATA.flowVersionState,
-            triggerPieceName: input.flowVersion?.trigger?.settings.pieceName ?? DEFAULT_MCP_DATA.triggerPieceName,
+            ...sharedFields(input),
+            ...flow,
+            triggerPieceName: flow.triggerPieceName ?? DEFAULT_MCP_DATA.triggerPieceName,
             flowRunId: DEFAULT_EXECUTE_PROPERTY,
-            publicApiUrl: input.publicApiUrl,
-            internalApiUrl: addTrailingSlashIfMissing(input.internalApiUrl),
-            retryConstants: DEFAULT_RETRY_CONSTANTS,
-            engineToken: input.engineToken,
-            projectId: input.projectId,
-            streamStepProgress: StreamStepProgress.NONE,
-            workerHandlerId: null,
-            httpRequestId: null,
-            resumePayload: undefined,
-            runEnvironment: undefined,
-            stepNameToTest: undefined,
-            timeoutInSeconds: input.timeoutInSeconds,
-            platformId: input.platformId,
-            stepNames: input.flowVersion?.trigger ? flowStructureUtil.getAllSteps(input.flowVersion.trigger).map((step) => step.name) : [],
         })
     }
 
     public static fromExecuteTriggerInput(input: ResolvedExecuteTriggerOperation<TriggerHookType>): EngineConstants {
         return new EngineConstants({
-            flowId: input.flowVersion.flowId,
-            flowVersionId: input.flowVersion.id,
-            flowVersionState: input.flowVersion.state,
-            triggerPieceName: input.flowVersion.trigger.settings.pieceName,
+            ...sharedFields(input),
+            ...flowFields(input.flowVersion),
             flowRunId: DEFAULT_TRIGGER_EXECUTION,
-            publicApiUrl: input.publicApiUrl,
-            internalApiUrl: addTrailingSlashIfMissing(input.internalApiUrl),
-            retryConstants: DEFAULT_RETRY_CONSTANTS,
-            engineToken: input.engineToken,
-            projectId: input.projectId,
-            streamStepProgress: StreamStepProgress.NONE,
-            workerHandlerId: null,
-            httpRequestId: null,
-            resumePayload: undefined,
-            runEnvironment: undefined,
-            stepNameToTest: undefined,
-            timeoutInSeconds: input.timeoutInSeconds,
-            platformId: input.platformId,
-            stepNames: flowStructureUtil.getAllSteps(input.flowVersion.trigger).map((step) => step.name),
         })
     }
-    public getPropsResolver(contextVersion: ContextVersion | undefined): PropsResolver {
+    public getPropsResolver({ contextVersion, pieceName }: GetPropsResolverParams): PropsResolver {
         return createPropsResolver({
             projectId: this.projectId,
             engineToken: this.engineToken,
             apiUrl: this.internalApiUrl,
             contextVersion,
             stepNames: this.stepNames,
+            pieceName,
+            scriptSession: this.getScriptSession(),
         })
+    }
+    private getScriptSession(): SharedScriptSession {
+        if (isNil(this.scriptSession)) {
+            this.scriptSession = scriptEvaluator.initSession({ flowVersionDir: path.resolve(this.baseCodeDirectory, this.flowVersionId) })
+            operationScope.track(this.scriptSession)
+        }
+        return this.scriptSession
     }
     private async getProject(): Promise<Project> {
         if (this.project) {
@@ -227,7 +197,7 @@ export class EngineConstants {
 
         const getWorkerProjectEndpoint = `${this.internalApiUrl}v1/worker/project`
 
-        const response = await fetch(getWorkerProjectEndpoint, {
+        const response = await retryFetch(getWorkerProjectEndpoint, {
             headers: {
                 Authorization: `Bearer ${this.engineToken}`,
             },
@@ -243,9 +213,59 @@ export class EngineConstants {
     }
 }
 
+function sharedFields(input: SharedFieldsSource) {
+    return {
+        publicApiUrl: input.publicApiUrl,
+        internalApiUrl: ensureTrailingSlash(input.internalApiUrl),
+        engineToken: input.engineToken,
+        projectId: input.projectId,
+        timeoutInSeconds: input.timeoutInSeconds,
+        platformId: input.platformId,
+        retryConstants: DEFAULT_RETRY_CONSTANTS,
+        streamStepProgress: StreamStepProgress.NONE,
+        workerHandlerId: null,
+        httpRequestId: null,
+    }
+}
 
-const addTrailingSlashIfMissing = (url: string): string => {
-    return url.endsWith('/') ? url : url + '/'
+function flowFields(flowVersion: FlowFieldsSource | undefined) {
+    if (isNil(flowVersion)) {
+        return {
+            flowId: DEFAULT_MCP_DATA.flowId,
+            flowVersionId: DEFAULT_MCP_DATA.flowVersionId,
+            flowVersionState: DEFAULT_MCP_DATA.flowVersionState,
+            triggerPieceName: DEFAULT_MCP_DATA.triggerPieceName,
+            stepNames: [],
+        }
+    }
+    return {
+        flowId: flowVersion.flowId,
+        flowVersionId: flowVersion.id,
+        flowVersionState: flowVersion.state,
+        triggerPieceName: flowVersion.trigger?.settings.pieceName,
+        stepNames: isNil(flowVersion.trigger) ? [] : flowStructureUtil.getAllSteps(flowVersion.trigger).map((step) => step.name),
+    }
+}
+
+type GetPropsResolverParams = {
+    contextVersion: ContextVersion | undefined
+    pieceName?: string
+}
+
+type SharedFieldsSource = {
+    publicApiUrl: string
+    internalApiUrl: string
+    engineToken: string
+    projectId: ProjectId
+    timeoutInSeconds: number
+    platformId: PlatformId
+}
+
+type FlowFieldsSource = {
+    flowId: string
+    id: string
+    state: FlowVersionState
+    trigger?: FlowTrigger
 }
 
 export type ResolvedBeginExecuteFlowOperation = Omit<BeginExecuteFlowOperation, 'triggerPayload'> & {

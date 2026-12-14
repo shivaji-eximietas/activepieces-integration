@@ -1,12 +1,14 @@
 import {
-  FlowAction,
   ApErrorParams,
   ErrorCode,
   formatPieceError,
   isString,
+  tryParseFriendlyPieceError,
+} from '@activepieces/core-utils';
+import {
+  FlowAction,
   StepRunResponse,
   FlowTrigger,
-  tryParseFriendlyPieceError,
   TriggerEventWithPayload,
   TriggerTestStrategy,
 } from '@activepieces/shared';
@@ -80,7 +82,10 @@ export const testStepHooks = {
           await wait(2000);
           attempt++;
         }
-        return [];
+        if (abortSignal.aborted) {
+          return [];
+        }
+        throw new Error('No sample data received');
       },
       onSuccess: async (results) => {
         if (results.length > 0) {

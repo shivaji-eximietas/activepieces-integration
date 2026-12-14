@@ -2,7 +2,7 @@ import {
   createCustomApiCallAction,
 } from '@activepieces/pieces-common';
 import { createPiece } from '@activepieces/pieces-framework';
-import { PieceCategory } from '@activepieces/shared';
+import { PieceCategory } from '@activepieces/pieces-framework';
 import { airtableCreateRecordAction } from './lib/actions/create-record';
 import { airtableDeleteRecordAction } from './lib/actions/delete-record';
 import { airtableFindRecordAction } from './lib/actions/find-record';
@@ -19,13 +19,32 @@ import { airtableGetRecordByIdAction } from './lib/actions/find-record-by-id';
 import { airtableFindTableByIdAction } from './lib/actions/find-table-by-id';
 import { airtableFindTableAction } from './lib/actions/find-table';
 import { airtableGetBaseSchemaAction } from './lib/actions/get-base-schema';
+import { airtableCreateRecordAiAction } from './lib/actions/create-record-ai';
+import { airtableGetRecordAiAction } from './lib/actions/get-record-ai';
+import { airtableUpdateRecordAiAction } from './lib/actions/update-record-ai';
+import { airtableDeleteRecordAiAction } from './lib/actions/delete-record-ai';
+import { airtableListRecordsAction } from './lib/actions/list-records';
+import { airtableListBasesAction } from './lib/actions/list-bases';
+import { airtableGetBaseSchemaAiAction } from './lib/actions/get-base-schema-ai';
+import { airtableUploadAttachmentAiAction } from './lib/actions/upload-attachment-ai';
+import { airtableUpsertRecordsAction } from './lib/actions/upsert-records';
+import { airtableDeleteRecordsBatchAction } from './lib/actions/delete-records-batch';
+import { airtableGetCurrentUserAction } from './lib/actions/get-current-user';
+import { airtableSearchRecordsAction } from './lib/actions/search-records';
+import { airtableAddCommentToRecordAiAction } from './lib/actions/add-comment-to-record-ai';
+import { airtableCreateTableAiAction } from './lib/actions/create-table-ai';
+import { airtableCreateBaseAiAction } from './lib/actions/create-base-ai';
+import { airtableUpdateTableAction } from './lib/actions/update-table';
+import { airtableCreateFieldAction } from './lib/actions/create-field';
+import { airtableUpdateFieldAction } from './lib/actions/update-field';
+import { airtableListRecordCommentsAction } from './lib/actions/list-record-comments';
 import { airtableAuth } from './lib/auth';
 
 export const airtable = createPiece({
   displayName: 'Airtable',
   description: 'Low‒code platform to build apps.',
 
-  minimumSupportedRelease: '0.30.0',
+  minimumSupportedRelease: '0.88.2',
   logoUrl: 'https://cdn.activepieces.com/pieces/airtable.png',
   authors: [
     'kanarelo',
@@ -40,6 +59,7 @@ export const airtable = createPiece({
     'onyedikachi-david',
     'bst1n',
     'sanket-a11y',
+    'OdaiAhmed99',
   ],
   categories: [PieceCategory.PRODUCTIVITY],
   auth: airtableAuth,
@@ -58,6 +78,25 @@ export const airtable = createPiece({
     airtableGetRecordByIdAction,
     airtableFindTableAction,
     airtableGetBaseSchemaAction,
+    airtableCreateRecordAiAction,
+    airtableGetRecordAiAction,
+    airtableUpdateRecordAiAction,
+    airtableDeleteRecordAiAction,
+    airtableListRecordsAction,
+    airtableListBasesAction,
+    airtableGetBaseSchemaAiAction,
+    airtableUploadAttachmentAiAction,
+    airtableUpsertRecordsAction,
+    airtableDeleteRecordsBatchAction,
+    airtableGetCurrentUserAction,
+    airtableSearchRecordsAction,
+    airtableAddCommentToRecordAiAction,
+    airtableCreateTableAiAction,
+    airtableCreateBaseAiAction,
+    airtableUpdateTableAction,
+    airtableCreateFieldAction,
+    airtableUpdateFieldAction,
+    airtableListRecordCommentsAction,
     createCustomApiCallAction({
       baseUrl: () => {
         return 'https://api.airtable.com/v0';

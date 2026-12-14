@@ -1,6 +1,11 @@
 import { HttpMethod } from '@activepieces/pieces-common';
-import { createTrigger, TriggerStrategy } from '@activepieces/pieces-framework';
-import { isNil } from '@activepieces/shared';
+import {
+  createTrigger,
+  MarkdownVariant,
+  Property,
+  TriggerStrategy,
+} from '@activepieces/pieces-framework';
+import { isNil } from '@activepieces/pieces-framework';
 import { browseAiAuth } from '../common/auth';
 import { browseAiApiCall } from '../common/client';
 import { robotIdDropdown } from '../common/props';
@@ -10,6 +15,7 @@ const TRIGGER_KEY = 'browse-ai-task_finished_successfully';
 export const taskFinishedSuccessfullyTrigger = createTrigger({
   auth: browseAiAuth,
   name: 'task_finished_successfully',
+  classification: 'READ',
   displayName: 'Task Finished Successfully',
   description:
     'Triggers when a robot finishes a task successfully.',
@@ -20,6 +26,11 @@ export const taskFinishedSuccessfullyTrigger = createTrigger({
   type: TriggerStrategy.WEBHOOK,
   props: {
     robotId: robotIdDropdown,
+    webhookInfo: Property.MarkDown({
+      variant: MarkdownVariant.INFO,
+      value:
+        'The webhook is added to this robot in Browse AI when the flow is published, and removed when the flow is turned off.',
+    }),
   },
 
   async onEnable(context) {
@@ -100,10 +111,9 @@ export const taskFinishedSuccessfullyTrigger = createTrigger({
           `Warning: Failed to clean up webhook ${webhookId}:`,
           error.message
         );
-
-        // Clean up the stored webhook ID even if deletion failed
-        await context.store.delete(TRIGGER_KEY);
       }
+
+      await context.store.delete(TRIGGER_KEY);
     }
   },
 

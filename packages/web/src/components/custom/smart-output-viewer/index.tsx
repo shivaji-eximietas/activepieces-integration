@@ -1,10 +1,11 @@
-import { isObject } from '@activepieces/shared';
+import { isObject } from '@activepieces/core-utils';
 import { t } from 'i18next';
 import { Download } from 'lucide-react';
 import React, { useMemo } from 'react';
 
 import { CopyButton } from '@/components/custom/clipboard/copy-button';
 import { JsonViewer } from '@/components/custom/json-viewer';
+import { StepFileDownloadButton } from '@/components/custom/step-file-download-button';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
@@ -13,20 +14,26 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { isStepFileUrl } from '@/lib/dom-utils';
 
 import { OutputArrayList } from './output-array-list';
 import { OutputFieldList } from './output-field-list';
 import { OutputGenericFieldList } from './output-generic-field-list';
-import { isTabularArray, OutputTableView } from './output-table-view';
+import { OutputSchemaArrayList } from './output-schema-array-list';
+import { OutputTableView, selectArrayFriendlyView } from './output-table-view';
 import { OutputSchema } from './types';
 
 function OutputTextDisplay({ text }: { text: string }) {
-  if (text === '') {
+  if (isStepFileUrl(text)) {
     return (
-      <div className="p-4 text-sm text-muted-foreground italic">
-        {t('empty')}
+      <div className="p-4">
+        <StepFileDownloadButton fileUrl={text} />
       </div>
     );
+  }
+
+  if (text === '') {
+    return <div className="p-4 text-sm text-gray-11 italic">{t('empty')}</div>;
   }
 
   return (
@@ -60,10 +67,10 @@ function OutputViewerShell({
   };
 
   return (
-    <div className="rounded-lg border border-solid border-dividers overflow-hidden">
+    <div className="rounded-xl border border-solid border-gray-6 overflow-hidden">
       <Tabs defaultValue="friendly">
-        <div className="px-3 py-2 flex border-solid border-b border-dividers items-center gap-1">
-          <span className="text-md grow">{title}</span>
+        <div className="px-3 py-2 flex border-solid border-b border-gray-6 items-center gap-1">
+          <span className="grow">{title}</span>
           <div className="flex items-center gap-0">
             <TooltipProvider>
               <Tooltip>
@@ -78,16 +85,16 @@ function OutputViewerShell({
               </Tooltip>
             </TooltipProvider>
             <CopyButton
-              textToCopy={serializedJson}
+              value={serializedJson}
               variant="ghost"
               tooltipSide="bottom"
             />
           </div>
-          <TabsList className="h-8">
-            <TabsTrigger value="friendly" className="text-xs px-2 h-6">
+          <TabsList size="sm">
+            <TabsTrigger value="friendly" size="sm">
               {t('Friendly View')}
             </TabsTrigger>
-            <TabsTrigger value="raw" className="text-xs px-2 h-6">
+            <TabsTrigger value="raw" size="sm">
               {t('Raw JSON')}
             </TabsTrigger>
           </TabsList>
@@ -127,18 +134,32 @@ function SmartOutputViewer({
   }
 
   if (Array.isArray(json) && json.length > 0) {
-    const tabular = isTabularArray(json);
+    const arrayView = selectArrayFriendlyView({
+      items: json,
+      schema: pieceDefinedSchema,
+    });
+    const friendlyContent =
+      arrayView.kind === 'object' ? (
+        // A single-item array reads best as just its element: show the lone
+        // object's fields directly (curated by the schema if present) — no
+        // table, no "Item N" wrapper.
+        arrayView.schema ? (
+          <OutputFieldList json={arrayView.item} schema={arrayView.schema} />
+        ) : (
+          <OutputGenericFieldList json={arrayView.item} />
+        )
+      ) : arrayView.kind === 'table' ? (
+        <OutputTableView items={json} />
+      ) : arrayView.kind === 'schema' ? (
+        <OutputSchemaArrayList items={json} schema={arrayView.schema} />
+      ) : (
+        <OutputArrayList items={json} />
+      );
     return (
       <OutputViewerShell
         json={json}
         title={title}
-        friendlyContent={
-          tabular ? (
-            <OutputTableView items={json} />
-          ) : (
-            <OutputArrayList items={json} />
-          )
-        }
+        friendlyContent={friendlyContent}
       />
     );
   }

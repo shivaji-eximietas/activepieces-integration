@@ -1,14 +1,16 @@
+import { isNil } from '@activepieces/core-utils';
 import { ActionBase } from '@activepieces/pieces-framework';
 import {
   AgentPieceTool,
   AgentToolType,
-  isNil,
   PredefinedInputsStructure,
   mcpToolNameUtils,
 } from '@activepieces/shared';
 import { create } from 'zustand';
 
 import { PieceStepMetadataWithSuggestions } from '@/features/pieces/types';
+
+import { agentToolAccount } from '../lib/agent-tool-account';
 
 type SelectedDialogPage = 'pieces-list' | 'actions-list' | 'action-inputs';
 
@@ -45,6 +47,26 @@ interface PiecesToolDialogsState {
   createNewPieceTool: () => AgentPieceTool | null;
   closePieceDialog: () => void;
   resetDialogState: () => void;
+}
+
+function pruneRemovedFields({
+  predefinedInputs,
+  actionProps,
+}: {
+  predefinedInputs?: PredefinedInputsStructure;
+  actionProps: object;
+}): PredefinedInputsStructure | undefined {
+  if (isNil(predefinedInputs)) {
+    return undefined;
+  }
+  return {
+    ...predefinedInputs,
+    fields: Object.fromEntries(
+      Object.entries(predefinedInputs.fields).filter(([key]) =>
+        Object.hasOwn(actionProps, key),
+      ),
+    ),
+  };
 }
 
 const initialState = {
@@ -105,7 +127,12 @@ export const usePieceToolsDialogStore = create<PiecesToolDialogsState>(
         return false;
       }
 
-      if (!selectedAction.requireAuth || isNil(selectedPiece.auth)) {
+      if (
+        !agentToolAccount.requiresAccount({
+          pieceHasAuth: !isNil(selectedPiece.auth),
+          actionRequireAuth: selectedAction.requireAuth,
+        })
+      ) {
         return true;
       }
 
@@ -137,7 +164,10 @@ export const usePieceToolsDialogStore = create<PiecesToolDialogsState>(
           pieceVersion: selectedPiece.pieceVersion,
           pieceName: selectedPiece.pieceName,
           actionName: selectedAction.name,
-          predefinedInput: predefinedInputs || undefined,
+          predefinedInput: pruneRemovedFields({
+            predefinedInputs,
+            actionProps: selectedAction.props,
+          }),
         },
       };
     },
@@ -157,3 +187,5 @@ export const usePieceToolsDialogStore = create<PiecesToolDialogsState>(
     },
   }),
 );
+
+export const piecesToolsUtils = { pruneRemovedFields };

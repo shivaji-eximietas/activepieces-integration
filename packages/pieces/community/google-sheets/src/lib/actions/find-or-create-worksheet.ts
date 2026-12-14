@@ -1,13 +1,21 @@
 import { createAction, Property } from '@activepieces/pieces-framework';
-import { google } from 'googleapis';
-import { createGoogleClient, googleSheetsAuth } from '../common/common';
+import { sheets as googleSheets } from '@googleapis/sheets';
+import { createGoogleClient, googleSheetsAuth, googleSheetsCommon } from '../common/common';
 import { includeTeamDrivesProp, spreadsheetIdProp } from '../common/props';
+import { findOrCreateWorksheetActionOutputSchema } from '../output-schemas';
 
 export const findOrCreateWorksheetAction = createAction({
 	auth: googleSheetsAuth,
 	name: 'find-or-create-worksheet',
+	classification: 'WRITE',
 	displayName: 'Find or Create Worksheet',
 	description: 'Look up a worksheet by title in a spreadsheet; if not found, create it with optional headers.',
+	audience: 'human',
+	aiMetadata: {
+		description:
+			'Looks up a worksheet (tab) by exact, case-sensitive title inside a spreadsheet and returns it, or creates that tab — optionally seeding a header row — when no tab with the title exists, flagging which happened. Use instead of Create Worksheet when the tab may already exist, since Create Worksheet adds a duplicate tab regardless. Idempotent — a second call with the same title returns the existing tab rather than creating another, and the headers are written only on creation.',
+		idempotent: true,
+	},
 	props: {
 		includeTeamDrives: includeTeamDrivesProp(),
 		spreadsheetId: spreadsheetIdProp('Spreadsheet', 'The spreadsheet to look in.'),
@@ -22,12 +30,13 @@ export const findOrCreateWorksheetAction = createAction({
 			required: false,
 		}),
 	},
+	outputSchema: findOrCreateWorksheetActionOutputSchema,
 	async run(context) {
 		const { spreadsheetId, title } = context.propsValue;
 		const headers = (context.propsValue.headers as string[]) ?? [];
 
 		const authClient = await createGoogleClient(context.auth);
-		const sheetsApi = google.sheets({ version: 'v4', auth: authClient });
+		const sheetsApi = googleSheets({ version: 'v4', auth: authClient });
 
 		const existing = await sheetsApi.spreadsheets.get({ spreadsheetId });
 		const found = existing.data.sheets?.find((sheet) => sheet.properties?.title === title);
@@ -59,7 +68,7 @@ export const findOrCreateWorksheetAction = createAction({
 		if (headers.length > 0) {
 			await sheetsApi.spreadsheets.values.append({
 				spreadsheetId,
-				range: `${title}!A1`,
+				range: googleSheetsCommon.sheetRange({ sheetName: title, range: 'A1' }),
 				valueInputOption: 'RAW',
 				requestBody: {
 					majorDimension: 'ROWS',

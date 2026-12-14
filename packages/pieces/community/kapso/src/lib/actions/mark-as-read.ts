@@ -6,6 +6,7 @@ import { businessAccountIdProp, phoneNumberIdDropdown } from '../common/props';
 export const markAsRead = createAction({
   auth: kapsoAuth,
   name: 'mark_as_read',
+  classification: 'WRITE',
   displayName: 'Mark Message as Read',
   description: 'Mark a WhatsApp message as read.',
   audience: 'both',
@@ -18,7 +19,8 @@ export const markAsRead = createAction({
     phoneNumberId: phoneNumberIdDropdown,
     messageId: Property.ShortText({
       displayName: 'Message ID',
-      description: 'The ID of the message to mark as read.',
+      description: 'The ID of the received message. It starts with wamid.',
+      placeholder: 'wamid.HBgLMTU1NTEyMzQ1NjcVAgASGBQ',
       required: true,
     }),
   },

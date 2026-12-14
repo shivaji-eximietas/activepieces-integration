@@ -5,10 +5,11 @@ import { transcriptIdProp } from './shared-props';
 
 export const deleteTranscript = createAction({
   name: 'deleteTranscript',
+  classification: 'DESTRUCTIVE',
   auth: assemblyaiAuth,
   requireAuth: true,
-  displayName: 'Delete transcript',
-  description: 'Remove the data from the transcript and mark it as deleted.',
+  displayName: 'Delete Transcript',
+  description: "Delete a transcript's text and mark it as deleted.",
   audience: 'both',
   aiMetadata: {
     description:

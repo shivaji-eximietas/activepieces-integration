@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { readFile } from 'node:fs/promises'
+import { tryCatch } from '@activepieces/core-utils'
 import { CodeSandbox } from '../../core/code/code-sandbox-common'
 
 const ONE_HUNDRED_TWENTY_EIGHT_MEGABYTES = 128
@@ -44,6 +45,16 @@ export const v8IsolateCodeSandbox: CodeSandbox = {
     },
 
     async runScript({ script, scriptContext, functions }) {
+        const session = await v8IsolateCodeSandbox.createScriptSession({ scriptContext, functions })
+        try {
+            return await session.run(script)
+        }
+        finally {
+            session.dispose()
+        }
+    },
+
+    async createScriptSession({ scriptContext, functions }) {
         const ivm = getIvm()
         const isolate = new ivm.Isolate({ memoryLimit: ONE_HUNDRED_TWENTY_EIGHT_MEGABYTES })
 
@@ -53,18 +64,47 @@ export const v8IsolateCodeSandbox: CodeSandbox = {
                 isolate,
                 codeContext: JSON.parse(JSON.stringify(scriptContext)),
             })
+            const initialKeys = new Set([...Object.keys(scriptContext), ...Object.keys(functions)])
+            const globalSets = new Map<string, Promise<void>>(
+                [...initialKeys].map((key) => [key, Promise.resolve()]),
+            )
 
             const serializedFunctions = Object.entries(functions).map(([key, value]) => `const ${key} = ${value.toString()};`).join('\n')
-            const scriptWithFunctions = `${serializedFunctions}\n${script}`
+            if (serializedFunctions.length > 0) {
+                const setupScript = await isolate.compileScript(serializedFunctions)
+                await setupScript.run(isolateContext)
+            }
 
-            return await executeIsolate({
-                isolate,
-                isolateContext,
-                code: scriptWithFunctions,
-            })
+            return {
+                run: async (script: string) => executeIsolate({
+                    isolate,
+                    isolateContext,
+                    code: script,
+                }),
+                setGlobal: async (key: string, value: unknown, noOverwrite = true) => {
+                    const pendingSet = globalSets.get(key)
+                    if (noOverwrite && pendingSet !== undefined) {
+                        await pendingSet
+                        return
+                    }
+                    const newSet = isolateContext.global.set(key, new ivm.ExternalCopy(JSON.parse(JSON.stringify(value))).copyInto())
+                    globalSets.set(key, newSet)
+                    await newSet
+                },
+                reset: async () => {
+                    const addedKeys = [...globalSets.keys()].filter((key) => !initialKeys.has(key))
+                    await Promise.all(addedKeys.map(async (key) => {
+                        await tryCatch(async () => globalSets.get(key))
+                        globalSets.delete(key)
+                        await isolateContext.global.delete(key)
+                    }))
+                },
+                dispose: () => isolate.dispose(),
+            }
         }
-        finally {
+        catch (error) {
             isolate.dispose()
+            throw error
         }
     },
 }

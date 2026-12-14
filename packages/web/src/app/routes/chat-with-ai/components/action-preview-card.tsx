@@ -1,231 +1,232 @@
 import { ActionPreviewEvent } from '@activepieces/shared';
 import { t } from 'i18next';
-import { Check, ChevronDown, ChevronUp } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
-import { useState } from 'react';
+import { useRef } from 'react';
 
-import { Button } from '@/components/ui/button';
-import { PieceIconWithPieceName } from '@/features/pieces/components/piece-icon-from-name';
+import { PLATFORM_TOOLS } from '@/features/chat/lib/platform-api-pages';
+import { piecesHooks } from '@/features/pieces/hooks/pieces-hooks';
+import { ChatStatus } from '@/lib/statuses';
 import { cn } from '@/lib/utils';
 
 import { normalizePieceName } from '../lib/message-parsers';
 
-export function ActionPreviewCard({
+import { AdminChangeCard } from './admin-change/admin-change-card';
+import { BatchApprovalTable } from './chat-ui/batch-approval-table';
+import { CardEnter } from './chat-ui/card-enter';
+import { CardFooter } from './chat-ui/card-footer';
+import { cardMeta } from './chat-ui/card-meta';
+import { ChatStatusText } from './chat-ui/chat-status';
+import {
+  StatusCard,
+  StatusCardHeader,
+  StatusCardTile,
+} from './chat-ui/status-card';
+import { KeyValueWell } from './chat-ui/value-well';
+
+export function ActionPreviewCard(props: ActionPreviewCardProps) {
+  return (
+    <CardEnter animate={!props.running}>
+      {props.preview.actionName === PLATFORM_TOOLS.write ? (
+        props.preview.adminChange && (
+          <AdminChangeCard
+            summary={props.preview.adminChange}
+            onRun={props.onRun}
+            onCancel={props.onCancel}
+            running={props.running}
+          />
+        )
+      ) : (
+        <ActionPreviewBody {...props} />
+      )}
+    </CardEnter>
+  );
+}
+
+function ActionPreviewBody({
   preview,
   onRun,
   onCancel,
-}: {
+  running,
+}: ActionPreviewCardProps) {
+  const submittedRef = useRef(false);
+  const { summary } = piecesHooks.usePieceSummary({
+    name: normalizePieceName(preview.pieceName),
+  });
+  const { pieceModel } = piecesHooks.usePiece({
+    name: normalizePieceName(preview.pieceName),
+    version: undefined,
+    enabled: !!preview.pieceName && !!preview.actionName,
+  });
+  const labels = propLabels(pieceModel?.actions[preview.actionName]?.props);
+
+  const samples = preview.batchSamples ?? [];
+  const totalCount = preview.batchCount ?? samples.length;
+  const showCount = preview.isBatch && totalCount > samples.length;
+  const approve = approveButton(preview);
+  const entries = Object.entries(preview.input).filter(
+    ([key]) => key !== 'auth',
+  );
+
+  const submit = (action: () => void) => {
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+    action();
+  };
+
+  return (
+    <StatusCard
+      className={cn(
+        'motion-safe:animate-none',
+        !running &&
+          'chat-question-gradient-border border-transparent shadow-glow-primary',
+      )}
+    >
+      <StatusCardHeader
+        tile={
+          preview.pieceName ? (
+            <StatusCardTile kind="app" summary={summary} />
+          ) : undefined
+        }
+        title={
+          preview.isBatch && preview.batchCount !== undefined
+            ? t(
+                '{actionDisplayName} · {count, plural, =1 {1 item} other {# items}}',
+                {
+                  actionDisplayName: preview.actionDisplayName,
+                  count: preview.batchCount,
+                },
+              )
+            : preview.actionDisplayName
+        }
+        meta={cardMeta.join([
+          summary?.displayName,
+          preview.connectionLabel,
+          preview.taskTitle &&
+            t('Asked by {taskTitle}', { taskTitle: preview.taskTitle }),
+        ])}
+        trailing={
+          running ? <ChatStatusText status={ChatStatus.WORKING} /> : undefined
+        }
+      />
+
+      {preview.isBatch
+        ? samples.length > 0 && (
+            <BatchApprovalTable samples={samples} labels={labels} />
+          )
+        : entries.length > 0 && (
+            <KeyValueWell
+              entries={entries}
+              labels={labels}
+              className="max-h-[min(50vh,24rem)]"
+            />
+          )}
+
+      {showCount && (
+        <span className="text-[13px] leading-5 text-gray-11">
+          {t('{shown} of {total} items', {
+            shown: samples.length,
+            total: totalCount,
+          })}
+        </span>
+      )}
+
+      {!running && (
+        <CardFooter
+          leading={{
+            label: t('Cancel'),
+            onClick: () => submit(onCancel),
+          }}
+          primary={{
+            label: approve.label,
+            destructive: approve.destructive,
+            onClick: () => submit(onRun),
+          }}
+        />
+      )}
+    </StatusCard>
+  );
+}
+
+function approveButton(preview: ActionPreviewEvent): {
+  label: string;
+  destructive: boolean;
+} {
+  const title = preview.actionDisplayName;
+  const firstWord = title.split(/[\s_:—-]+/)[0] ?? '';
+  const verbKey = firstWord.toLowerCase();
+  const knownVerb =
+    Boolean(preview.pieceName) &&
+    !/[_:—]/.test(title) &&
+    APPROVE_VERBS.has(verbKey);
+  const verb = knownVerb
+    ? `${firstWord.charAt(0).toUpperCase()}${firstWord.slice(1)}`
+    : t('Run');
+  const count = preview.isBatch
+    ? preview.batchCount ?? preview.batchSamples?.length ?? 0
+    : 0;
+  const fits = knownVerb && title.length <= MAX_VERB_LENGTH;
+  return {
+    label:
+      count > 1
+        ? t('{verb} {count}', { verb, count })
+        : fits
+        ? title
+        : t('Run'),
+    destructive: DESTRUCTIVE_VERBS.has(verbKey),
+  };
+}
+
+const MAX_VERB_LENGTH = 24;
+const DESTRUCTIVE_VERBS = new Set(['remove', 'delete', 'revoke']);
+const APPROVE_VERBS = new Set([
+  'add',
+  'edit',
+  'insert',
+  'mark',
+  'merge',
+  'set',
+  'start',
+  'submit',
+  'trigger',
+  'append',
+  'archive',
+  'assign',
+  'book',
+  'close',
+  'comment',
+  'copy',
+  'create',
+  'delete',
+  'download',
+  'duplicate',
+  'invite',
+  'label',
+  'move',
+  'post',
+  'publish',
+  'remove',
+  'rename',
+  'reply',
+  'revoke',
+  'schedule',
+  'send',
+  'share',
+  'tag',
+  'update',
+  'upload',
+]);
+type ActionPreviewCardProps = {
   preview: ActionPreviewEvent;
   onRun: () => void;
   onCancel: () => void;
-}) {
-  const [showRawJson, setShowRawJson] = useState(false);
+  running?: boolean;
+};
 
-  const pieceName = normalizePieceName(preview.pieceName);
-  const inputParams = buildInputParams(preview.input);
-
-  const batchSamples = preview.batchSamples ?? [];
-  const totalBatchCount = preview.batchCount ?? batchSamples.length;
-  const hasMoreThanSamples = totalBatchCount > batchSamples.length;
-
-  return (
-    <motion.div
-      className="rounded-2xl border bg-background overflow-hidden shadow-sm"
-      initial={{ opacity: 0, y: 12, scale: 0.98 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 8, scale: 0.98 }}
-      transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-    >
-      <div className="px-4 pt-4 pb-3">
-        <div className="flex items-start gap-2.5">
-          <div className="shrink-0 mt-0.5">
-            <PieceIconWithPieceName
-              pieceName={pieceName}
-              size="sm"
-              border={false}
-              showTooltip={false}
-            />
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-sm font-medium text-foreground">
-              {preview.isBatch && preview.batchCount !== undefined
-                ? t('{actionDisplayName} · {count} items', {
-                    actionDisplayName: preview.actionDisplayName,
-                    count: preview.batchCount,
-                  })
-                : preview.actionDisplayName}
-            </p>
-            {preview.connectionLabel && (
-              <p className="text-xs text-muted-foreground mt-0.5">
-                {t('Using: {connectionLabel}', {
-                  connectionLabel: preview.connectionLabel,
-                })}
-              </p>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {preview.isBatch ? (
-        <BatchParamsSection
-          samples={batchSamples}
-          totalCount={totalBatchCount}
-          hasMore={hasMoreThanSamples}
-        />
-      ) : (
-        inputParams.length > 0 && <SingleParamsSection params={inputParams} />
-      )}
-
-      <RawJsonSection
-        input={preview.input}
-        open={showRawJson}
-        onToggle={() => setShowRawJson((prev) => !prev)}
-      />
-
-      <div className="flex items-center gap-2 px-4 py-3 border-t bg-muted/30">
-        <Button size="sm" onClick={onRun} className="gap-1.5" type="button">
-          <Check className="size-3.5" />
-          {t('Run')}
-        </Button>
-        <Button size="sm" variant="outline" onClick={onCancel} type="button">
-          {t('Cancel')}
-        </Button>
-      </div>
-    </motion.div>
+function propLabels(
+  props: Record<string, { displayName?: string }> | undefined,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(props ?? {}).flatMap(([key, prop]) =>
+      prop.displayName ? [[key, prop.displayName]] : [],
+    ),
   );
-}
-
-function SingleParamsSection({
-  params,
-}: {
-  params: Array<{ key: string; value: string }>;
-}) {
-  return (
-    <div className="px-4 pb-3">
-      <div className="rounded-lg border bg-muted/20 divide-y overflow-hidden">
-        {params.map(({ key, value }) => (
-          <div key={key} className="flex items-start gap-3 px-3 py-2">
-            <span className="text-xs text-muted-foreground shrink-0 min-w-[80px] pt-0.5">
-              {key}
-            </span>
-            <span className="text-xs text-foreground break-words min-w-0 flex-1">
-              {value}
-            </span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function BatchParamsSection({
-  samples,
-  totalCount,
-  hasMore,
-}: {
-  samples: Record<string, unknown>[];
-  totalCount: number;
-  hasMore: boolean;
-}) {
-  if (samples.length === 0) return null;
-
-  return (
-    <div className="px-4 pb-3 space-y-1.5">
-      <p className="text-xs text-muted-foreground">
-        {t('{count, plural, =1 {1 item} other {# items}}', {
-          count: totalCount,
-        })}
-      </p>
-      <div className="rounded-lg border bg-muted/20 divide-y overflow-hidden">
-        {samples.map((sample, i) => (
-          <div key={i} className="px-3 py-2 space-y-1">
-            {buildInputParams(sample).map(({ key, value }) => (
-              <div key={key} className="flex items-start gap-3">
-                <span className="text-xs text-muted-foreground shrink-0 min-w-[80px] pt-0.5">
-                  {key}
-                </span>
-                <span className="text-xs text-foreground break-words min-w-0 flex-1">
-                  {value}
-                </span>
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-      {hasMore && (
-        <p className="text-xs text-muted-foreground">
-          {t('and {count} more', {
-            count: totalCount - samples.length,
-          })}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function RawJsonSection({
-  input,
-  open,
-  onToggle,
-}: {
-  input: Record<string, unknown>;
-  open: boolean;
-  onToggle: () => void;
-}) {
-  const filteredInput = Object.fromEntries(
-    Object.entries(input).filter(([key]) => key !== 'auth'),
-  );
-
-  return (
-    <div className="border-t">
-      <button
-        type="button"
-        className={cn(
-          'flex w-full items-center gap-1.5 px-4 py-2 text-xs text-muted-foreground hover:text-foreground transition-colors',
-        )}
-        onClick={onToggle}
-      >
-        {open ? (
-          <ChevronUp className="h-3 w-3" />
-        ) : (
-          <ChevronDown className="h-3 w-3" />
-        )}
-        {t('Raw JSON')}
-      </button>
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: 'easeInOut' }}
-            className="overflow-hidden"
-          >
-            <pre className="mx-4 mb-3 rounded-lg bg-muted/40 px-3 py-2 text-xs text-foreground overflow-auto max-h-48 whitespace-pre-wrap break-words">
-              {JSON.stringify(filteredInput, null, 2)}
-            </pre>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-function buildInputParams(
-  input: Record<string, unknown>,
-): Array<{ key: string; value: string }> {
-  return Object.entries(input)
-    .filter(([key]) => key !== 'auth')
-    .map(([key, value]) => ({
-      key,
-      value: formatParamValue(value),
-    }));
-}
-
-function formatParamValue(value: unknown): string {
-  if (value == null) return '';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean')
-    return String(value);
-  return JSON.stringify(value);
 }

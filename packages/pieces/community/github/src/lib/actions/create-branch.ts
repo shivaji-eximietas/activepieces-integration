@@ -2,13 +2,15 @@ import { createAction, Property } from '@activepieces/pieces-framework';
 import { githubAuth } from '../auth';
 import { githubApiCall, githubCommon } from '../common';
 import { HttpMethod } from '@activepieces/pieces-common';
+import { createBranchActionOutputSchema } from '../output-schemas';
 
 export const githubCreateBranchAction = createAction({
   auth: githubAuth,
   name: 'create_branch',
+  classification: 'WRITE',
   displayName: 'Create Branch',
-  description: 'Creates a new branch on a repository.',
-  audience: 'both',
+  description: 'Creates a branch from an existing one.',
+  audience: 'human',
   aiMetadata: {
     description:
       'Creates a new branch in a repository pointing at the tip of a chosen source branch. Use to start a feature or working branch from an existing one. Not idempotent: a second call with the same branch name fails because the ref already exists.',
@@ -18,15 +20,32 @@ export const githubCreateBranchAction = createAction({
     repository: githubCommon.repositoryDropdown,
     source_branch: githubCommon.branchDropdown(
       'Source Branch',
-      'The source branch that will be used to create the new branch',
+      "The new branch starts from this branch's latest commit.",
       true
     ),
     new_branch_name: Property.ShortText({
       displayName: 'New Branch Name',
-      description: "The name for the new branch (e.g., 'feature/new-design').",
+      placeholder: 'feature/new-design',
       required: true,
     }),
   },
+  propertyGroups: [
+    {
+      key: 'source',
+      display: 'section',
+      label: 'Start from',
+      icon: 'code',
+      props: ['repository', 'source_branch'],
+    },
+    {
+      key: 'branch',
+      display: 'section',
+      label: 'New branch',
+      icon: 'tag',
+      props: ['new_branch_name'],
+    },
+  ],
+  outputSchema: createBranchActionOutputSchema,
   async run({ auth, propsValue }) {
     const { owner, repo } = propsValue.repository!;
 

@@ -1,6 +1,6 @@
+import { EventEmitter } from 'node:events'
 import { PrincipalType } from '@activepieces/shared'
 import { FastifyBaseLogger, FastifyReply, FastifyRequest } from 'fastify'
-import { EventEmitter } from 'node:events'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // --- mocks (must be before the import under test) ---
@@ -16,8 +16,8 @@ vi.mock('../../../../../src/app/helper/system/system', () => ({
     },
 }))
 
-vi.mock('../../../../../src/app/ee/platform/platform-plan/worker-group.service', () => ({
-    workerGroupService: () => ({
+vi.mock('../../../../../src/app/workers/worker-groups/platform-worker-group.service', () => ({
+    platformWorkerGroupService: () => ({
         isCanaryPlatform: mockIsCanaryPlatform,
     }),
 }))

@@ -10,7 +10,7 @@ import {
 import { jiraApiCall, jiraPaginatedApiCall } from '../common';
 import { IssueFieldMetaData, VALID_CUSTOM_FIELD_TYPES } from '../common/types';
 import { HttpMethod } from '@activepieces/pieces-common';
-import { isNil } from '@activepieces/shared';
+import { isNil } from '@activepieces/pieces-framework';
 
 function normalizeFields(fields: any[]): IssueFieldMetaData[] {
 	return fields.map((field) => ({
@@ -37,6 +37,7 @@ async function getFields(auth: JiraDataCenterAuth, projectId: string, issueTypeI
 
 export const createIssueAction = createAction({
 	name: 'create_issue',
+	classification: 'WRITE',
 	displayName: 'Create Issue',
 	description: 'Creates a new issue in a project.',
 	audience: 'both',
@@ -46,6 +47,22 @@ export const createIssueAction = createAction({
 		idempotent: false,
 	},
 	auth: jiraDataCenterAuth,
+	propertyGroups: [
+		{
+			key: 'destination',
+			display: 'section',
+			label: 'Where',
+			icon: 'inbox',
+			props: ['projectId', 'issueTypeId'],
+		},
+		{
+			key: 'fields',
+			display: 'section',
+			label: 'Issue Fields',
+			icon: 'text',
+			props: ['issueFields'],
+		},
+	],
 	props: {
 		projectId: getProjectIdDropdown(),
 		issueTypeId: issueTypeIdProp('Issue Type'),

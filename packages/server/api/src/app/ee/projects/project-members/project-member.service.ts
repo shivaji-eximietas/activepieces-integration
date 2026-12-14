@@ -1,48 +1,35 @@
-import {
-    ActivepiecesError,
-    ApEdition,
-    ApId,
-
-    apId,
-    Cursor,
-    DefaultProjectRole,
-    ErrorCode,
-    isNil,
-    Permission,
-    PlatformId,
-    PlatformRole,
-    ProjectId,
-    ProjectMember,
-    ProjectMemberId,
-    ProjectMemberWithUser,
-    ProjectRole,
-    SeekPage,
-    UserId,
-    UserStatus } from '@activepieces/shared'
+import { ActivepiecesError, ApId, apId, chunk, Cursor, ErrorCode, isNil, Permission, PlatformId, ProjectId, ProjectRole, SeekPage, tryCatch, UserId } from '@activepieces/core-utils'
+import { ApEdition, DefaultProjectRole, PlatformRole, ProjectMember, ProjectMemberId, ProjectMemberWithUser, ProjectType, UserStatus } from '@activepieces/shared'
 import dayjs from 'dayjs'
 import { FastifyBaseLogger } from 'fastify'
-import { Equal } from 'typeorm'
-import { userIdentityService } from '../../../authentication/user-identity/user-identity-service'
+import { EntityManager, Equal, In } from 'typeorm'
 import { repoFactory } from '../../../core/db/repo-factory'
+import { distributedLock } from '../../../database/redis-connections'
 import { buildPaginator } from '../../../helper/pagination/build-paginator'
 import { paginationHelper } from '../../../helper/pagination/pagination-utils'
 import { system } from '../../../helper/system/system'
+import { mcpGrantRevocation } from '../../../mcp/oauth/token/mcp-grant-revocation'
+import { projectRepo } from '../../../project/project-repo'
 import { projectService } from '../../../project/project-service'
+import { UserSchema } from '../../../user/user-entity'
 import { userService } from '../../../user/user-service'
 import { projectRoleService } from '../project-role/project-role.service'
 import {
     ProjectMemberEntity,
+    ProjectMemberSchema,
 } from './project-member.entity'
 const repo = repoFactory(ProjectMemberEntity)
+const MEMBERSHIP_INSERT_BATCH_SIZE = 50
 
 export const projectMemberService = (log: FastifyBaseLogger) => ({
     async upsert({
         userId,
         projectId,
         projectRoleName,
+        entityManager,
     }: UpsertParams): Promise<ProjectMember> {
         const { platformId } = await projectService(log).getOneOrThrow(projectId)
-        const existingProjectMember = await repo().findOneBy({
+        const existingProjectMember = await repo(entityManager).findOneBy({
             projectId,
             userId,
             platformId,
@@ -63,17 +50,44 @@ export const projectMemberService = (log: FastifyBaseLogger) => ({
             projectRoleId: projectRole.id,
         }
 
-        await repo().upsert(projectMember, [
+        await repo(entityManager).upsert(projectMember, [
             'projectId',
             'userId',
             'platformId',
         ])
 
-        return repo().findOneOrFail({
+        return repo(entityManager).findOneOrFail({
             where: {
                 id: projectMemberId,
             },
         })
+    },
+    async addToTeamProjects({ userId, platformId, projectIds, projectRoleName, entityManager }: AddToTeamProjectsParams): Promise<void> {
+        const liveTeamProjects = await projectRepo(entityManager).find({
+            select: { id: true },
+            where: { id: In(projectIds), platformId, type: ProjectType.TEAM },
+        })
+        if (liveTeamProjects.length === 0) {
+            return
+        }
+        const projectRole = await projectRoleService.getOneOrThrow({ name: projectRoleName, platformId, entityManager })
+        const now = dayjs().toISOString()
+        const projectMembers: NewProjectMember[] = liveTeamProjects.map((project) => ({
+            id: apId(),
+            updated: now,
+            userId,
+            platformId,
+            projectId: project.id,
+            projectRoleId: projectRole.id,
+        }))
+        for (const batch of chunk(projectMembers, MEMBERSHIP_INSERT_BATCH_SIZE)) {
+            await repo(entityManager)
+                .createQueryBuilder()
+                .insert()
+                .values(batch)
+                .orIgnore()
+                .execute()
+        }
     },
     async list(
         {
@@ -82,6 +96,7 @@ export const projectMemberService = (log: FastifyBaseLogger) => ({
             cursorRequest,
             limit,
             projectRoleId,
+            includeLastProject = false,
         }: ListParams,
     ): Promise<SeekPage<ProjectMemberWithUser>> {
         const decodedCursor = paginationHelper.decodeCursor(cursorRequest)
@@ -94,8 +109,16 @@ export const projectMemberService = (log: FastifyBaseLogger) => ({
                 beforeCursor: decodedCursor.previousCursor,
             },
         })
+        // Eager-load every relation the response needs (user + its identity, project
+        // role, project) in a single query. These are all many-to-one, so there is no
+        // row fan-out and the cursor LIMIT stays correct. This avoids the previous N+1
+        // that ran ~5 queries per returned member.
         const queryBuilder = repo()
             .createQueryBuilder('project_member')
+            .leftJoinAndSelect('project_member.user', 'user')
+            .leftJoinAndSelect('user.identity', 'identity')
+            .leftJoinAndSelect('project_member.projectRole', 'projectRole')
+            .leftJoinAndSelect('project_member.project', 'project')
             .where({ platformId })
 
         if (projectId) {
@@ -107,22 +130,21 @@ export const projectMemberService = (log: FastifyBaseLogger) => ({
         }
 
         const { data, cursor } = await paginator.paginate(queryBuilder)
-        const enrichedData: (ProjectMemberWithUser | null)[] = await Promise.all(
-            data.map(async (member) => {
-                const enrichedMember = await enrichProjectMemberWithUser(member, log)
-                if (isNil(enrichedMember)) {
-                    return null
-                }
-                return {
-                    ...enrichedMember,
-                    projectRole: await projectRoleService.getOneOrThrowById({
-                        id: member.projectRoleId,
-                    }),
-                }
-            }),
-        )
-        const filteredEnrichedData = enrichedData.filter((member) => !isNil(member))
-        return paginationHelper.createPage<ProjectMemberWithUser>(filteredEnrichedData, cursor)
+        const members = data
+            .map(toProjectMemberWithUser)
+            .filter((member): member is ProjectMemberWithUser => !isNil(member))
+        if (!includeLastProject) {
+            return paginationHelper.createPage<ProjectMemberWithUser>(members, cursor)
+        }
+        const memberUserIds = members
+            .filter((member) => isGuardedUser(member.user))
+            .map((member) => member.userId)
+        const projectCounts = await countProjectsOfUsers({ userIds: memberUserIds, platformId })
+        const enrichedData = members.map((member) => ({
+            ...member,
+            isLastProject: isGuardedUser(member.user) && (projectCounts.get(member.userId) ?? 0) <= 1,
+        }))
+        return paginationHelper.createPage<ProjectMemberWithUser>(enrichedData, cursor)
     },
     async getRole({
         userId,
@@ -207,11 +229,39 @@ export const projectMemberService = (log: FastifyBaseLogger) => ({
         })
         return members.map((member) => member.projectId)
     },
+    async removeFromProject({ projectId, memberId, enforceLastProjectGuard }: RemoveFromProjectParams): Promise<void> {
+        const member = await repo().findOneBy({ projectId, id: memberId })
+        if (isNil(member)) {
+            return
+        }
+        await distributedLock(log).runExclusive({
+            key: `project-member-removal-${member.userId}`,
+            timeoutInSeconds: 30,
+            fn: async () => {
+                const currentMember = await repo().findOneBy({ projectId, id: memberId })
+                if (isNil(currentMember)) {
+                    return
+                }
+                if (enforceLastProjectGuard) {
+                    await assertMemberKeepsAProject({ member: currentMember, log })
+                }
+                await this.delete(projectId, memberId)
+            },
+        })
+    },
     async delete(
         projectId: ProjectId,
         invitationId: ProjectMemberId,
     ): Promise<void> {
+        const member = await repo().findOneBy({ projectId, id: invitationId })
         await repo().delete({ projectId, id: invitationId })
+        if (isNil(member)) {
+            return
+        }
+        const { data: role } = await tryCatch(() => this.getRole({ userId: member.userId, projectId }))
+        if (isNil(role)) {
+            await mcpGrantRevocation.revokeActiveGrants({ scope: { userId: member.userId, projectId, platformId: member.platformId }, log })
+        }
     },
     async countTotalUsersByProjects(projectIds: ProjectId[]): Promise<Map<ProjectId, number>> {
         if (projectIds.length === 0) return new Map()
@@ -226,17 +276,30 @@ export const projectMemberService = (log: FastifyBaseLogger) => ({
         
         return new Map(result.map(r => [r.projectId, parseInt(r.count)]))
     },
-    async hasPermissionOnAnyProject({ userId, platformId, permission }: HasPermissionOnAnyProjectParams): Promise<boolean> {
-        const count = await repo()
+    async hasPermissionOnAnyProject(params: HasPermissionOnAnyProjectParams): Promise<boolean> {
+        const projectIds = await this.listProjectIdsWithPermission(params)
+        return projectIds.length > 0
+    },
+    async listProjectIdsWithPermission({ userId, platformId, permission }: HasPermissionOnAnyProjectParams): Promise<ProjectId[]> {
+        const rows = await repo()
             .createQueryBuilder('project_member')
+            .select('project_member.projectId', 'projectId')
             .innerJoin('project_member.projectRole', 'project_role')
             .innerJoin('project_member.project', 'project')
             .where('project_member.userId = :userId', { userId })
             .andWhere('project_member.platformId = :platformId', { platformId })
             .andWhere(':permission = ANY(project_role.permissions)', { permission })
             .andWhere('project.deleted IS NULL')
-            .getCount()
-        return count > 0
+            .getRawMany<{ projectId: ProjectId }>()
+        return rows.map((row) => row.projectId)
+    },
+    async listProjectMemberUserIds({ projectId }: { projectId: ProjectId }): Promise<UserId[]> {
+        const rows = await repo()
+            .createQueryBuilder('project_member')
+            .select('project_member.userId', 'userId')
+            .where('project_member.projectId = :projectId', { projectId })
+            .getRawMany<{ userId: UserId }>()
+        return rows.map((row) => row.userId)
     },
     async countActiveUsersByProjects(projectIds: ProjectId[]): Promise<Map<ProjectId, number>> {
         if (projectIds.length === 0) return new Map()
@@ -255,12 +318,62 @@ export const projectMemberService = (log: FastifyBaseLogger) => ({
     },
 })
 
+function isGuardedUser({ platformRole, status }: { platformRole: PlatformRole, status: UserStatus }): boolean {
+    return platformRole === PlatformRole.MEMBER && status === UserStatus.ACTIVE
+}
+
+async function assertMemberKeepsAProject({ member, log }: AssertMemberKeepsAProjectParams): Promise<void> {
+    const user = await userService(log).getOneOrFail({ id: member.userId })
+    if (!isGuardedUser(user)) {
+        return
+    }
+    const projectCounts = await countProjectsOfUsers({ userIds: [member.userId], platformId: member.platformId })
+    if ((projectCounts.get(member.userId) ?? 0) <= 1) {
+        throw new ActivepiecesError({
+            code: ErrorCode.LAST_PROJECT,
+            params: {},
+        })
+    }
+}
+
+async function countProjectsOfUsers({ userIds, platformId }: CountProjectsOfUsersParams): Promise<Map<UserId, number>> {
+    if (userIds.length === 0) {
+        return new Map()
+    }
+    const [memberships, personalProjects] = await Promise.all([
+        repo()
+            .createQueryBuilder('project_member')
+            .innerJoin('project', 'project', 'project.id = project_member."projectId" AND project.deleted IS NULL')
+            .select('project_member."userId"', 'userId')
+            .addSelect('COUNT(*)', 'count')
+            .where('project_member."userId" IN (:...userIds)', { userIds })
+            .andWhere('project_member."platformId" = :platformId', { platformId })
+            .groupBy('project_member."userId"')
+            .getRawMany<{ userId: UserId, count: string }>(),
+        projectRepo()
+            .createQueryBuilder('project')
+            .select('project."ownerId"', 'userId')
+            .addSelect('COUNT(*)', 'count')
+            .where('project."ownerId" IN (:...userIds)', { userIds })
+            .andWhere('project."platformId" = :platformId', { platformId })
+            .andWhere('project.type = :type', { type: ProjectType.PERSONAL })
+            .groupBy('project."ownerId"')
+            .getRawMany<{ userId: UserId, count: string }>(),
+    ])
+    const counts = new Map<UserId, number>()
+    for (const row of [...memberships, ...personalProjects]) {
+        counts.set(row.userId, (counts.get(row.userId) ?? 0) + Number(row.count))
+    }
+    return counts
+}
+
 type ListParams = {
     platformId: PlatformId
     projectId?: ProjectId
     cursorRequest: Cursor | null
     limit: number
     projectRoleId?: string
+    includeLastProject?: boolean
 }
 
 type GetIdsOfProjectsParams = {
@@ -272,6 +385,31 @@ type UpsertParams = {
     userId: string
     projectId: ProjectId
     projectRoleName: string
+    entityManager?: EntityManager
+}
+
+type AddToTeamProjectsParams = {
+    userId: UserId
+    platformId: PlatformId
+    projectIds: ProjectId[]
+    projectRoleName: string
+    entityManager?: EntityManager
+}
+
+type RemoveFromProjectParams = {
+    projectId: ProjectId
+    memberId: ProjectMemberId
+    enforceLastProjectGuard: boolean
+}
+
+type CountProjectsOfUsersParams = {
+    userIds: UserId[]
+    platformId: PlatformId
+}
+
+type AssertMemberKeepsAProjectParams = {
+    member: ProjectMemberSchema
+    log: FastifyBaseLogger
 }
 
 type NewProjectMember = Omit<ProjectMember, 'created' | 'projectRole'>
@@ -290,28 +428,28 @@ type HasPermissionOnAnyProjectParams = {
     permission: Permission
 }
 
-async function enrichProjectMemberWithUser(
-    projectMember: ProjectMember,
-    log: FastifyBaseLogger,
-): Promise<ProjectMemberWithUser | null> {  
-    const isProjectSoftDeleted = await projectService(log).exists({
-        projectId: projectMember.projectId,
-        isSoftDeleted: true,
-    })
-    if (isProjectSoftDeleted) {
+function toProjectMemberWithUser(
+    member: ProjectMemberSchema,
+): ProjectMemberWithUser | null {
+    const { project, projectRole } = member
+    // Skip members whose project has been soft-deleted (matches the prior behaviour).
+    if (isNil(project) || !isNil(project.deleted)) {
         return null
     }
 
-    const user = await userService(log).getOneOrFail({
-        id: projectMember.userId,
-    })
-    const identity = await userIdentityService(log).getBasicInformation(user.identityId)
-    const projectRole = await projectRoleService.getOneOrThrowById({
-        id: projectMember.projectRoleId,
-    })
-    const project = await projectService(log).getOneOrThrow(projectMember.projectId)
+    const user = member.user as UserSchema
+    if (isNil(user) || isNil(user.identity)) {
+        return null
+    }
+    const { identity } = user
     return {
-        ...projectMember,
+        id: member.id,
+        created: member.created,
+        updated: member.updated,
+        platformId: member.platformId,
+        projectId: member.projectId,
+        userId: member.userId,
+        projectRoleId: member.projectRoleId,
         projectRole,
         project: {
             id: project.id,

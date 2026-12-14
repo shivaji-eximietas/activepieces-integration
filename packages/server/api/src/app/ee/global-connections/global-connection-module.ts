@@ -1,22 +1,15 @@
-import { ApId,
-    apId,
-    AppConnectionScope,
-    AppConnectionWithoutSensitiveData,
-    ApplicationEventName,
-    ListGlobalConnectionsRequestQuery,
-    PrincipalType,
-    SeekPage,
-    SERVICE_KEY_SECURITY_OPENAPI,
-    UpdateGlobalConnectionValueRequestBody,
-    UpsertGlobalConnectionRequestBody,
-} from '@activepieces/shared'
+import { ApId, apId, SeekPage } from '@activepieces/core-utils'
+import { wideEvent } from '@activepieces/server-utils'
+import { AppConnectionScope, AppConnectionWithoutSensitiveData, ApplicationEventName, ListGlobalConnectionsRequestQuery, PrincipalType, SERVICE_KEY_SECURITY_OPENAPI, UpdateGlobalConnectionValueRequestBody, UpsertGlobalConnectionRequestBody } from '@activepieces/shared'
 import { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
 import { StatusCodes } from 'http-status-codes'
 import { z } from 'zod'
 import { appConnectionService } from '../../app-connection/app-connection-service/app-connection-service'
 import { securityAccess } from '../../core/security/authorization/fastify-security'
 import { applicationEvents } from '../../helper/application-events'
+import { auditEvents } from '../../helper/audit-events'
 import { securityHelper } from '../../helper/security-helper'
+import { platformAdminApi } from '../../mcp/platform-admin/platform-admin-api'
 import { platformMustHaveFeatureEnabled } from '../authentication/ee-authorization'
 
 export const globalConnectionModule: FastifyPluginAsyncZod = async (app) => {
@@ -25,6 +18,7 @@ export const globalConnectionModule: FastifyPluginAsyncZod = async (app) => {
 }
 
 const globalConnectionController: FastifyPluginAsyncZod = async (app) => {
+    app.addHook('onRoute', platformAdminApi.page('admin-guide/guides/global-connections'))
     app.post('/', UpsertGlobalConnectionRequest, async (request, reply) => {
         const appConnection = await appConnectionService(request.log).upsert({
             platformId: request.principal.platform.id,
@@ -68,7 +62,7 @@ const globalConnectionController: FastifyPluginAsyncZod = async (app) => {
         const { displayName, pieceName, status, cursor, limit } = request.query
 
         const appConnections = await appConnectionService(request.log).list({
-            pieceName,
+            pieceNames: pieceName,
             displayName,
             status,
             platformId: request.principal.platform.id,
@@ -79,10 +73,19 @@ const globalConnectionController: FastifyPluginAsyncZod = async (app) => {
             externalIds: undefined,
         })
 
-        return {
+        const appConnectionsWithoutSensitiveData = {
             ...appConnections,
             data: appConnections.data.map(appConnectionService(request.log).removeSensitiveData),
         }
+        wideEvent.audit(auditEvents.globalConnectionListed({
+            actor: auditEvents.actorFromPrincipal(request.principal),
+            target: {
+                type: 'platform',
+                id: request.principal.platform.id,
+                connectionCount: appConnectionsWithoutSensitiveData.data.length,
+            },
+        }))
+        return appConnectionsWithoutSensitiveData
     },
     )
 
@@ -113,6 +116,7 @@ const DEFAULT_PAGE_SIZE = 10
 const UpsertGlobalConnectionRequest = {
     config: {
         security: securityAccess.platformAdminOnly([PrincipalType.USER, PrincipalType.SERVICE]),
+        mcp: { deny: true },
     },
     schema: {
         tags: ['global-connections'],
@@ -127,6 +131,7 @@ const UpsertGlobalConnectionRequest = {
 const UpdateGlobalConnectionRequest = {
     config: {
         security: securityAccess.platformAdminOnly([PrincipalType.USER, PrincipalType.SERVICE]),
+        mcp: { writableFields: ['displayName'] },
     },
     schema: {
         tags: ['global-connections'],
@@ -154,6 +159,7 @@ const ListGlobalConnectionsRequest = {
 
 const DeleteGlobalConnectionRequest = {
     config: {
+        mcp: { writableFields: [] },
         security: securityAccess.platformAdminOnly([PrincipalType.USER, PrincipalType.SERVICE]),
     },
     schema: {

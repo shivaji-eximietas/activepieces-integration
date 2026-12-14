@@ -3,12 +3,15 @@ export type ToolCategory = {
   label: string;
   tools: ToolMeta[];
   locked?: boolean;
+  platformOnly?: boolean;
 };
 
 // NOTE: Keep this list in sync with ALL_CONTROLLABLE_TOOL_NAMES and LOCKED_TOOL_NAMES in
 // packages/server/api/src/app/mcp/tools/index.ts
 // Any tool added to the backend index must also be added here so it appears in the UI settings panel.
-export const TOOL_CATEGORIES: ToolCategory[] = [
+// The tool-search pair only registers server-side when AP_TOOL_SEARCH_ENABLED is on, so the panel
+// renders it only when the TOOL_SEARCH_ENABLED flag is true — use getToolCategories, not the raw list.
+const TOOL_CATEGORIES: ToolCategory[] = [
   {
     label: 'Discovery',
     locked: true,
@@ -16,6 +19,11 @@ export const TOOL_CATEGORIES: ToolCategory[] = [
       {
         name: 'ap_list_flows',
         description: 'List all flows in the current project',
+      },
+      {
+        name: 'ap_list_folders',
+        description:
+          'List the folders in the current project with their flow and table counts',
       },
       {
         name: 'ap_flow_structure',
@@ -28,14 +36,29 @@ export const TOOL_CATEGORIES: ToolCategory[] = [
           'Read full source code, package.json, and input of a CODE step',
       },
       {
+        name: 'ap_read_step_settings',
+        description:
+          'Read the full untruncated settings of any step, including piece input, code source, loop items, and router branches',
+      },
+      {
         name: 'ap_validate_flow',
         description:
-          'Validate a flow for structural issues without publishing — checks step validity, template references, and empty branches',
+          'Validate one flow, or a whole solution folder including the connections between its flows and tables, without publishing',
       },
       {
         name: 'ap_research_pieces',
         description:
           'Research pieces with actions and triggers — required before adding or updating steps',
+      },
+      {
+        name: 'ap_search_actions',
+        description:
+          'Semantic search across the whole action catalog — find the right action by describing the task in plain language',
+      },
+      {
+        name: 'ap_search_triggers',
+        description:
+          'Semantic search across the whole trigger catalog — find the right trigger by describing the event in plain language',
       },
       {
         name: 'ap_get_piece_props',
@@ -88,6 +111,14 @@ export const TOOL_CATEGORIES: ToolCategory[] = [
         description:
           'Get instructions for setting up connections or AI providers',
       },
+      {
+        name: 'ap_list_agents',
+        description: 'List the saved agents you can see in the project',
+      },
+      {
+        name: 'ap_get_agent_run',
+        description: 'Get the reply of an agent run started over MCP',
+      },
     ],
   },
   {
@@ -98,6 +129,10 @@ export const TOOL_CATEGORIES: ToolCategory[] = [
         description: 'Create a new flow',
       },
       {
+        name: 'ap_create_folder',
+        description: 'Create a folder to group a solution of flows and tables',
+      },
+      {
         name: 'ap_duplicate_flow',
         description:
           'Duplicate an existing flow with all steps and configuration',
@@ -105,6 +140,10 @@ export const TOOL_CATEGORIES: ToolCategory[] = [
       {
         name: 'ap_rename_flow',
         description: 'Rename an existing flow',
+      },
+      {
+        name: 'ap_move_flow_to_folder',
+        description: 'Move a flow into a folder, creating the folder if needed',
       },
       {
         name: 'ap_change_flow_status',
@@ -138,6 +177,10 @@ export const TOOL_CATEGORIES: ToolCategory[] = [
       {
         name: 'ap_update_step',
         description: "Update an existing step's settings",
+      },
+      {
+        name: 'ap_apply_flow_operations',
+        description: 'Apply several step and branch edits to a flow at once',
       },
       {
         name: 'ap_delete_step',
@@ -221,10 +264,49 @@ export const TOOL_CATEGORIES: ToolCategory[] = [
         description:
           'Run a single piece action once without saving a flow — for one-shot tasks like "check my inbox"',
       },
+      {
+        name: 'ap_run_agent',
+        description: 'Send a prompt to a published agent and get its reply',
+      },
+    ],
+  },
+  {
+    label: 'Platform admin',
+    platformOnly: true,
+    tools: [
+      {
+        name: 'ap_platform_read',
+        description: 'Read platform admin settings, users, projects and usage',
+      },
+      {
+        name: 'ap_platform_write',
+        description:
+          'Change platform admin settings, with approval in the in-app chat',
+      },
     ],
   },
 ];
 
-export const ALL_CONTROLLABLE_TOOL_NAMES: string[] = TOOL_CATEGORIES.filter(
-  (c) => !c.locked,
-).flatMap((c) => c.tools.map((t) => t.name));
+const TOOL_SEARCH_TOOL_NAMES = ['ap_search_actions', 'ap_search_triggers'];
+const AGENT_TOOL_NAMES = ['ap_list_agents', 'ap_run_agent', 'ap_get_agent_run'];
+
+export function getToolCategories({
+  toolSearchEnabled,
+  agentsEnabled,
+  scope = 'project',
+}: {
+  toolSearchEnabled: boolean;
+  agentsEnabled: boolean;
+  scope?: 'platform' | 'project';
+}): ToolCategory[] {
+  const hidden = [
+    ...(toolSearchEnabled ? [] : TOOL_SEARCH_TOOL_NAMES),
+    ...(agentsEnabled ? [] : AGENT_TOOL_NAMES),
+  ];
+  return TOOL_CATEGORIES.filter(
+    (category) => scope === 'platform' || category.platformOnly !== true,
+  ).map((category) => ({
+    ...category,
+    tools: category.tools.filter((tool) => !hidden.includes(tool.name)),
+  }));
+}

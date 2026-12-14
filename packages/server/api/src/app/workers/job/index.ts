@@ -1,5 +1,4 @@
 import {
-    EngineOperationType,
     JobData,
     RunEnvironment,
     StreamStepProgress,
@@ -16,11 +15,7 @@ export enum JobStatus {
 export enum QueueName {
     WORKER_JOBS = 'workerJobs',
     RUNS_METADATA = 'runsMetadata',
-}
-
-export const getWorkerGroupQueueName = (workerGroupId: string): string => {
-    // TODO Rename this to workerGroups-workerGroupId-jobs in the future and migrate existings jobs there.
-    return `platform-${workerGroupId}-jobs`
+    BARRIER_EVALUATION = 'barrierEvaluation',
 }
 
 export const ApQueueJob = z.object({
@@ -58,18 +53,3 @@ export const SubmitPayloadsRequest = z.object({
 })
 
 export type SubmitPayloadsRequest = z.infer<typeof SubmitPayloadsRequest>
-
-
-
-
-export function getEngineTimeout(operationType: EngineOperationType, flowTimeoutSandbox: number, triggerTimeoutSandbox: number): number {
-    switch (operationType) {
-        case EngineOperationType.EXECUTE_FLOW:
-            return flowTimeoutSandbox
-        case EngineOperationType.EXECUTE_PROPERTY:
-        case EngineOperationType.EXECUTE_VALIDATE_AUTH:
-        case EngineOperationType.EXTRACT_PIECE_METADATA:
-        case EngineOperationType.EXECUTE_TRIGGER_HOOK:
-            return triggerTimeoutSandbox
-    }
-}

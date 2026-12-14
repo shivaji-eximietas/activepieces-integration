@@ -8,13 +8,14 @@ import {
 	verifyWebhookSignature,
 	unsubscribeWebhook,
 } from '../common';
-import { WebhookHandshakeStrategy } from '@activepieces/shared';
+import { WebhookHandshakeStrategy } from '@activepieces/pieces-framework';
 
 const TRIGGER_KEY = 'smartsheet_updated_row_trigger';
 
 export const updatedRowTrigger = createTrigger({
 	auth: smartsheetAuth,
 	name: 'updated_row',
+	classification: 'READ',
 	displayName: 'Row Updated',
 	description: 'Triggers when an existing row is updated.',
 	aiMetadata: {

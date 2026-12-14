@@ -2,11 +2,12 @@ import { meistertaskAuth } from '../auth';
 import { meisterTaskCommon, makeRequest } from '../common/common';
 import { createAction, Property } from '@activepieces/pieces-framework';
 import { HttpMethod } from '@activepieces/pieces-common';
-import { Project } from '@activepieces/shared';
+import { Project } from '@activepieces/pieces-framework';
 
 export const createAttachment = createAction({
   auth: meistertaskAuth,
   name: 'create_attachment',
+  classification: 'WRITE',
   displayName: 'Create Attachment',
   description: 'Creates a new attachment',
   audience: 'both',

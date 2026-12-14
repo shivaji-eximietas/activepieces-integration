@@ -1,5 +1,6 @@
-import http from 'node:http'
 import { inspect } from 'node:util'
+import { getHeapStatistics } from 'node:v8'
+import { isNil, tryCatch } from '@activepieces/core-utils'
 import {
     createNotifyClient,
     createRpcClient,
@@ -7,19 +8,23 @@ import {
     EngineContract,
     EngineResponse,
     ERROR_MESSAGES_TO_REDACT,
-    NetworkMode,
-    WorkerContract,
+    ForceReinstallPieceRequest,
+    SandboxHeapUsage,
     WorkerNotifyContract,
+    WorkerRpcContract,
 } from '@activepieces/shared'
 import { io, type ManagerOptions, type Socket, type SocketOptions } from 'socket.io-client'
 import { flowRunProgressReporter } from './helper/flow-run-progress-reporter'
+import { pieceMemorySampler } from './helper/piece-memory-sampler'
 import { execute } from './operations'
 
 const INITIAL_CONNECT_TIMEOUT_MS = 60_000
+const PIECE_REINSTALL_RPC_TIMEOUT_MS = 120_000
+const PIECES_MEMORY_REFRESH_INTERVAL_MS = 60_000
 
 let socket: Socket | undefined
-let workerClient: WorkerContract | undefined
 let notifyClient: WorkerNotifyContract | undefined
+let rpcClient: WorkerRpcContract | undefined
 let initialConnectWatchdog: NodeJS.Timeout | undefined
 
 function clearInitialConnectWatchdog(): void {
@@ -45,8 +50,8 @@ export const workerSocket = {
             process.exit(5)
         }, INITIAL_CONNECT_TIMEOUT_MS)
 
-        workerClient = createRpcClient<WorkerContract>(socket, 60_000)
         notifyClient = createNotifyClient<WorkerNotifyContract>(socket)
+        rpcClient = createRpcClient<WorkerRpcContract>(socket, PIECE_REINSTALL_RPC_TIMEOUT_MS)
 
         socket.on('connect', () => {
             clearInitialConnectWatchdog()
@@ -99,40 +104,60 @@ export const workerSocket = {
                     await flowRunProgressReporter.shutdown()
                 }
             },
+            getMemoryUsage: async () => ({
+                pieces: pieceMemorySampler.getLatestUsage(),
+                heap: readHeapUsage(),
+            }),
         })
 
-        const gc = global.gc
-        if (typeof gc === 'function') {
-            const GC_INTERVAL_MS = 60_000
-            setInterval(() => {
-                gc()
-            }, GC_INTERVAL_MS)
-        }
+        setInterval(() => {
+            pieceMemorySampler.refreshUsage().catch(() => global.gc?.())
+        }, PIECES_MEMORY_REFRESH_INTERVAL_MS)
 
         socket.connect()
-    },
-
-    getWorkerClient: (): WorkerContract => {
-        if (!workerClient) throw new Error('Worker client not initialized')
-        return workerClient
     },
 
     sendError: (error: unknown): void => {
         notifyClient?.stderr({ message: inspect(error) })
     },
 
+    requestPieceReinstall: async (input: ForceReinstallPieceRequest): Promise<boolean> => {
+        if (isNil(socket) || !socket.connected || isNil(rpcClient)) {
+            return false
+        }
+        const client = rpcClient
+        const { error } = await tryCatch(() => client.forceReinstallPiece(input))
+        if (error) {
+            notifyClient?.stderr({ message: `Piece reinstall request failed: ${inspect(error)}\n` })
+            return false
+        }
+        return true
+    },
+
     disconnect: (): void => {
         clearInitialConnectWatchdog()
         socket?.disconnect()
         socket = undefined
-        workerClient = undefined
         notifyClient = undefined
     },
+}
+
+function readHeapUsage(): SandboxHeapUsage {
+    const heap = getHeapStatistics()
+    return {
+        usedBytes: heap.used_heap_size,
+        limitBytes: heap.heap_size_limit,
+        externalBytes: heap.external_memory,
+    }
 }
 
 function buildSocketOptions(sandboxId: string): Partial<ManagerOptions & SocketOptions> {
     const base: Partial<ManagerOptions & SocketOptions> = {
         path: '/worker/ws',
+        // Connect straight over websocket to the localhost worker. The socket.io default starts with
+        // HTTP long-polling then upgrades, adding ~75ms to a cold-fork handshake — pure waste for a
+        // same-host control channel.
+        transports: ['websocket'],
         auth: {
             sandboxId,
             connectionToken: process.env.AP_SANDBOX_WS_TOKEN,
@@ -143,11 +168,6 @@ function buildSocketOptions(sandboxId: string): Partial<ManagerOptions & SocketO
         // unauthorized — looping just turns the engine into a zombie. Self-exit on
         // disconnect (above) handles teardown.
         reconnection: false,
-    }
-    // In STRICT mode ssrf-guard rebinds http.globalAgent to HttpProxyAgent; a
-    // plain http.Agent here keeps the loopback worker RPC handshake off the proxy.
-    if (process.env['AP_NETWORK_MODE'] === NetworkMode.STRICT) {
-        Object.assign(base, { agent: new http.Agent() })
     }
     return base
 }

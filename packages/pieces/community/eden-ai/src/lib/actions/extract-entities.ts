@@ -2,7 +2,7 @@ import { createAction, Property } from '@activepieces/pieces-framework';
 import { HttpMethod, propsValidation } from '@activepieces/pieces-common';
 import { edenAiApiCall } from '../common/client';
 import { createStaticDropdown } from '../common/providers';
-import { z } from 'zod';
+import * as z from 'zod/mini'
 import { edenAiAuth } from '../..';
 
 const NER_PROVIDERS = [
@@ -11,7 +11,7 @@ const NER_PROVIDERS = [
   { label: 'Microsoft', value: 'microsoft' },
   { label: 'OpenAI', value: 'openai' },
   { label: 'Tenstorrent', value: 'tenstorrent' },
-  { label: 'XAI Grok', value: 'xai' },
+  { label: 'xAI', value: 'xai' },
   { label: 'OneAI', value: 'oneai' },
 ];
 
@@ -69,66 +69,74 @@ function normalizeNerResponse(provider: string, response: any) {
 
 export const extractEntitiesAction = createAction({
   name: 'extract_entities',
-  displayName: 'Extract Named Entities in Text',
-  description: 'Identify entities (names, places) in text using Eden AI. Supports multiple providers, languages, and models.',
+  classification: 'READ',
+  displayName: 'Extract Named Entities',
+  description: 'Find people, places, organizations and other names in a text.',
   audience: 'both',
   aiMetadata: {
     description:
       'Run named-entity recognition over a text via Eden AI, routed to a chosen provider, returning detected entities with their category and importance. Use it to pull out people, places, organizations, and similar named items from a passage. Requires a provider and the text; language defaults to auto-detection. Read-only analysis with no side effect, so it is safe to repeat.',
     idempotent: true,
   },
+  propertyGroups: [
+    { key: 'content', display: 'section', label: 'Content', icon: 'text', props: ['text', 'language'] },
+    { key: 'ai_model', display: 'section', label: 'AI Provider', icon: 'code', props: ['provider', 'model'] },
+  ],
   props: {
     provider: Property.Dropdown({
       auth: edenAiAuth,
       displayName: 'Provider',
-      description: 'The AI provider to use for named entity recognition.',
+      description: 'The AI service that runs this step.',
       required: true,
       refreshers: [],
       options: createStaticDropdown(NER_PROVIDERS),
     }),
     text: Property.LongText({
-      displayName: 'Text to Analyze',
+      displayName: 'Text',
       description: 'The text to extract entities from.',
       required: true,
     }),
     language: Property.Dropdown({
       auth: edenAiAuth,
-      displayName: 'Text Language',
-      description: 'The language of the input text. Choose "Auto Detection" if unsure.',
+      displayName: 'Language',
+      description: 'Language of the text. Leave on Auto Detection if unsure.',
       required: false,
       refreshers: [],
       options: createStaticDropdown(NER_LANGUAGES),
       defaultValue: 'auto-detect',
     }),
     model: Property.ShortText({
-      displayName: 'Specific Model',
-      description: 'Specific model to use (e.g., gpt-4o, gemini-1.5-flash, grok-2-latest). Leave empty for default.',
+      displayName: 'Model',
+      description: "Leave empty to use the provider's default model.",
+      placeholder: 'gpt-4o',
       required: false,
     }),
     fallback_providers: Property.MultiSelectDropdown({
       auth: edenAiAuth,
       displayName: 'Fallback Providers',
-      description: 'Alternative providers to try if the main provider fails (up to 5).',
+      description: 'Tried in order if the main provider fails. Up to 5.',
       required: false,
+      advanced: true,
       refreshers: [],
       options: createStaticDropdown(NER_PROVIDERS),
     }),
     show_original_response: Property.Checkbox({
       displayName: 'Include Original Response',
-      description: 'Include the raw provider response in the output for debugging.',
+      description: "Adds the provider's unprocessed response to the output.",
       required: false,
+      advanced: true,
       defaultValue: false,
     }),
   },
   auth: edenAiAuth,
   async run({ auth, propsValue }) {
     await propsValidation.validateZod(propsValue, {
-      provider: z.string().min(1, 'Provider is required'),
-      text: z.string().min(1, 'Text is required'),
-      language: z.string().nullish(),
-      model: z.string().nullish(),
-      fallback_providers: z.array(z.string()).max(5).nullish(),
-      show_original_response: z.boolean().nullish(),
+      provider: z.string().check(z.minLength(1, 'Provider is required')),
+      text: z.string().check(z.minLength(1, 'Text is required')),
+      language: z.nullish(z.string()),
+      model: z.nullish(z.string()),
+      fallback_providers: z.nullish(z.array(z.string()).check(z.maxLength(5))),
+      show_original_response: z.nullish(z.boolean()),
     });
 
     const { 

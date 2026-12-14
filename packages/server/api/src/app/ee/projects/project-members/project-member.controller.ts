@@ -1,13 +1,5 @@
-import {
-    GetCurrentProjectMemberRoleQuery,
-    ListProjectMembersRequestQuery,
-    Permission,
-    PrincipalType,
-
-    ProjectMemberWithUser,
-    SeekPage,
-    SERVICE_KEY_SECURITY_OPENAPI,
-    UpdateProjectMemberRoleRequestBody } from '@activepieces/shared'
+import { Permission, SeekPage } from '@activepieces/core-utils'
+import { GetCurrentProjectMemberRoleQuery, ListProjectMembersRequestQuery, PrincipalType, ProjectMemberWithUser, SERVICE_KEY_SECURITY_OPENAPI, UpdateProjectMemberRoleRequestBody } from '@activepieces/shared'
 import { FastifyPluginAsyncZod } from 'fastify-type-provider-zod'
 import { StatusCodes } from 'http-status-codes'
 import { z } from 'zod'
@@ -36,6 +28,7 @@ export const projectMemberController: FastifyPluginAsyncZod = async (
             cursorRequest: request.query.cursor ?? null,
             limit: request.query.limit ?? DEFAULT_LIMIT_SIZE,
             projectRoleId: request.query.projectRoleId ?? undefined,
+            includeLastProject: request.principal.type === PrincipalType.USER,
         })
     })
 
@@ -52,10 +45,11 @@ export const projectMemberController: FastifyPluginAsyncZod = async (
 
 
     app.delete('/:id', DeleteProjectMemberRequest, async (request, reply) => {
-        await projectMemberService(request.log).delete(
-            request.projectId,
-            request.params.id,
-        )
+        await projectMemberService(request.log).removeFromProject({
+            projectId: request.projectId,
+            memberId: request.params.id,
+            enforceLastProjectGuard: request.principal.type === PrincipalType.USER,
+        })
         await reply.status(StatusCodes.NO_CONTENT).send()
     })
 }

@@ -3,25 +3,57 @@ import {
 	Property,
 	OAuth2PropertyValue,
 } from '@activepieces/pieces-framework';
-import { HttpMethod, httpClient } from '@activepieces/pieces-common';
+import { HttpMethod } from '@activepieces/pieces-common';
 import { quickbooksAuth } from '../lib/auth';
-import { QuickbooksEntityResponse, quickbooksCommon } from '../lib/common';
+import { QuickbooksEntityResponse, quickbooksApiCall, quickbooksQuery } from '../lib/common';
 import { QuickbooksCustomer, QuickbooksInvoice, QuickbooksRef } from '../lib/types';
 
 export const createInvoiceAction = createAction({
 	auth: quickbooksAuth,
 	name: 'create_invoice',
+	classification: 'WRITE',
 	displayName: 'Create Invoice',
-	description: 'Creates an invoice in QuickBooks.',
+	description: 'Creates an invoice for a customer.',
 	audience: 'both',
 	aiMetadata: {
 		description: 'Create a new QuickBooks invoice for a customer with one or more line items (each line needs an amount and an Item/product Id). Optionally set due date, transaction date, invoice number, memos, and email status; setting email status to "Needs To Be Sent" requires a billing email. Not idempotent: each call creates a new invoice, so guard against duplicates.',
 		idempotent: false,
 	},
+	propertyGroups: [
+		{ key: 'customer', display: 'section', label: 'Bill To', icon: 'user', props: ['customerRef'] },
+		{
+			key: 'lines',
+			display: 'section',
+			label: 'Products and Services',
+			icon: 'tag',
+			props: ['lineItems'],
+		},
+		{
+			key: 'details',
+			display: 'section',
+			label: 'Details',
+			icon: 'calendar',
+			props: ['txnDate', 'dueDate', 'docNumber'],
+		},
+		{
+			key: 'email',
+			display: 'section',
+			label: 'Email',
+			icon: 'send',
+			props: ['emailStatus', 'billEmail'],
+		},
+		{
+			key: 'notes',
+			display: 'section',
+			label: 'Notes',
+			icon: 'text',
+			props: ['customerMemo', 'privateNote'],
+		},
+	],
 	props: {
 		customerRef: Property.Dropdown({
 			auth: quickbooksAuth,
-
+			description: 'The customer to bill.',
 			displayName: 'Customer',
 			required: true,
 			refreshers: [],
@@ -36,31 +68,25 @@ export const createInvoiceAction = createAction({
 				const { access_token, props } = auth as OAuth2PropertyValue;
 
 				const companyId = props?.['companyId'];
-				const apiUrl = quickbooksCommon.getApiUrl(companyId);
 
 				const query = `SELECT Id, DisplayName FROM Customer STARTPOSITION 1 MAXRESULTS 1000`;
 
-				const response = await httpClient.sendRequest<QuickbooksEntityResponse<QuickbooksCustomer>>(
-					{
-						method: HttpMethod.GET,
-						url: `${apiUrl}/query`,
-						queryParams: { query: query, minorversion: '70' },
-						headers: {
-							Authorization: `Bearer ${access_token}`,
-							Accept: 'application/json',
-						},
-					},
-				);
+				// https://developer.intuit.com/app/developer/qbo/docs/api/accounting/all-entities/customer#query-a-customer
+				const response = await quickbooksQuery<QuickbooksEntityResponse<QuickbooksCustomer>>({
+					accessToken: access_token,
+					companyId,
+					query,
+				});
 
-				if (response.body.Fault) {
+				if (response.Fault) {
 					throw new Error(
-						`QuickBooks API Error: ${response.body.Fault.Error.map(
+						`QuickBooks API Error: ${response.Fault.Error.map(
 							(e: { Message: string }) => e.Message,
 						).join(', ')}`,
 					);
 				}
 
-				const customers = response.body.QueryResponse?.['Customer'] ?? [];
+				const customers = response.QueryResponse?.['Customer'] ?? [];
 				return {
 					disabled: false,
 					options: customers.map((customer) => ({
@@ -72,7 +98,7 @@ export const createInvoiceAction = createAction({
 		}),
 		lineItems: Property.Array({
 			displayName: 'Line Items',
-			description: 'Line items for the invoice',
+			description: 'The products or services on the invoice.',
 			required: true,
 			properties: {
 				description: Property.ShortText({
@@ -81,7 +107,7 @@ export const createInvoiceAction = createAction({
 				}),
 				amount: Property.Number({
 					displayName: 'Amount',
-					description: 'Total amount for this line (Exclusive of tax). Required.',
+					description: 'Line total before tax.',
 					required: true,
 				}),
 				detailType: Property.StaticDropdown({
@@ -93,9 +119,8 @@ export const createInvoiceAction = createAction({
 					defaultValue: 'SalesItemLineDetail',
 				}),
 				itemId: Property.ShortText({
-					displayName: 'Item ID (Product/Service)',
-					description:
-						'Enter the ID of the Item (Product/Service). Required for SalesItemLineDetail.',
+					displayName: 'Product/Service ID',
+					description: 'The product or service ID. Custom API Call can query Item for it.',
 					required: true,
 				}),
 				quantity: Property.Number({
@@ -104,75 +129,72 @@ export const createInvoiceAction = createAction({
 				}),
 				unitPrice: Property.Number({
 					displayName: 'Unit Price',
-					description:
-						'If specified, Amount will be Qty * UnitPrice. If Amount is also specified, Amount overrides calculation.',
+					description: 'Price per unit. Quantity × Unit Price must equal Amount.',
 					required: false,
 				}),
 			},
 		}),
 		emailStatus: Property.StaticDropdown({
 			displayName: 'Email Status',
-			description: 'Specify whether the invoice should be emailed after creation.',
+			description: 'Flags the invoice to send from QuickBooks later; no email is sent now.',
 			required: false,
 			options: {
 				options: [
-					{ label: 'Not Set (Default - No Email)', value: 'NotSet' },
+					{ label: 'Not Set', value: 'NotSet' },
 					{ label: 'Needs To Be Sent', value: 'NeedToSend' },
 				],
 			},
 			defaultValue: 'NotSet',
 		}),
 		billEmail: Property.ShortText({
-			displayName: 'Billing Email Address',
-			description:
-				'Email address to send the invoice to. Required if Email Status is "Needs To Be Sent". Overrides customer default.',
+			displayName: 'Billing Email',
+			description: 'Where QuickBooks sends the invoice. Needed for Needs To Be Sent.',
+			placeholder: 'billing@example.com',
 			required: false,
 		}),
 		dueDate: Property.DateTime({
 			displayName: 'Due Date',
-			description:
-				'The date when the payment for the invoice is due. If not provided, default term from customer or company is used.',
+			description: "Empty: the customer's or company's payment terms.",
 			required: false,
+			width: 'half',
 		}),
 		docNumber: Property.ShortText({
 			displayName: 'Invoice Number',
-			description:
-				'Optional reference number for the invoice. If not provided, QuickBooks assigns the next sequential number.',
+			description: 'Empty: the next number, unless custom transaction numbers are on.',
+			placeholder: '1037',
 			required: false,
 		}),
 		txnDate: Property.DateTime({
-			displayName: 'Transaction Date',
-			description:
-				'The date entered on the transaction. Defaults to the current date if not specified.',
+			displayName: 'Invoice Date',
+			description: 'Empty: today.',
 			required: false,
+			width: 'half',
 		}),
 		privateNote: Property.LongText({
-			displayName: 'Private Note (Memo)',
-			description: 'Note to self. Does not appear on the invoice sent to the customer.',
+			displayName: 'Private Memo',
+			description: 'Internal note. Not shown to the customer.',
 			required: false,
 		}),
 		customerMemo: Property.LongText({
-			displayName: 'Customer Memo (Statement Memo)',
-			description:
-				'Memo to be displayed on the invoice sent to the customer (appears on statement).',
+			displayName: 'Customer Memo',
+			description: 'Shown to the customer on the invoice and statement.',
 			required: false,
 		}),
 	},
 	async run(context) {
 		const { access_token } = context.auth;
-		const companyId = context.auth.props?.['companyId'];
+		const companyId = context.auth.props?.['companyId'] as string;
 
-		const apiUrl = quickbooksCommon.getApiUrl(companyId as string);
 		const props = context.propsValue;
 
 		if (props['emailStatus'] === 'NeedToSend' && !props['billEmail']) {
-			throw new Error('Billing Email Address is required when Email Status is "Needs To Be Sent".');
+			throw new Error('Billing Email is required when Email Status is "Needs To Be Sent".');
 		}
 
 		const lineItems = (props['lineItems'] as any[]).map((item: any) => {
 			if (item['detailType'] === 'SalesItemLineDetail') {
 				if (!item['itemId']) {
-					throw new Error('Item ID is required for Sales Item Line Detail.');
+					throw new Error('Product/Service ID is required on each line.');
 				}
 				return {
 					Amount: item['amount'],
@@ -209,30 +231,27 @@ export const createInvoiceAction = createAction({
 			...(props['customerMemo'] && { CustomerMemo: { value: props['customerMemo'] } }),
 		};
 
-		const response = await httpClient.sendRequest<{
+		// https://developer.intuit.com/app/developer/qbo/docs/api/accounting/all-entities/invoice#create-an-invoice
+		const response = await quickbooksApiCall<{
 			Invoice: QuickbooksInvoice;
 			time: string;
 			Fault?: { Error: { Message: string; Detail?: string; code: string }[]; type: string };
 		}>({
+			accessToken: access_token,
+			companyId,
 			method: HttpMethod.POST,
-			url: `${apiUrl}/invoice`,
-			queryParams: { minorversion: '70' },
-			headers: {
-				Authorization: `Bearer ${access_token}`,
-				Accept: 'application/json',
-				'Content-Type': 'application/json',
-			},
+			resourceUri: '/invoice',
 			body: invoicePayload,
 		});
 
-		if (response.body.Fault) {
+		if (response.Fault) {
 			throw new Error(
-				`QuickBooks API Error: ${response.body.Fault.Error.map((e: any) => e.Message).join(
+				`QuickBooks API Error: ${response.Fault.Error.map((e: any) => e.Message).join(
 					', ',
-				)} - ${response.body.Fault.Error.map((e: any) => e.Detail).join(', ')}`,
+				)} - ${response.Fault.Error.map((e: any) => e.Detail).join(', ')}`,
 			);
 		}
 
-		return response.body.Invoice;
+		return response.Invoice;
 	},
 });

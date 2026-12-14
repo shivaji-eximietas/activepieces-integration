@@ -1,11 +1,14 @@
 import {
   AuthenticationResponse,
+  CompleteSignUpRequest,
   CreateOtpRequestBody,
+  RequestEmailCodeRequest,
   ResetPasswordRequestBody,
   SignInRequest,
   SignUpRequest,
   UserIdentity,
   VerifyEmailRequestBody,
+  VerifyEmailCodeRequest,
 } from '@activepieces/shared';
 import { useMutation } from '@tanstack/react-query';
 
@@ -39,10 +42,64 @@ export const authMutations = {
       onError,
     });
   },
-  useSendOtpEmail: ({ onSuccess }: { onSuccess?: () => void }) => {
+  useRequestEmailCode: ({
+    onSuccess,
+    onError,
+  }: {
+    onSuccess: () => void;
+    onError: (error: HttpError) => void;
+  }) => {
+    return useMutation<void, HttpError, RequestEmailCodeRequest>({
+      mutationFn: authenticationApi.requestEmailCode,
+      onSuccess,
+      onError,
+    });
+  },
+  useCompleteSignUp: ({
+    onSuccess,
+    onError,
+  }: {
+    onSuccess: (data: AuthenticationResponse) => void;
+    onError: (error: HttpError) => void;
+  }) => {
+    return useMutation<
+      AuthenticationResponse,
+      HttpError,
+      CompleteSignUpRequest
+    >({
+      mutationFn: authenticationApi.completeSignUp,
+      onSuccess,
+      onError,
+    });
+  },
+  useVerifyEmailCode: ({
+    onSuccess,
+    onError,
+  }: {
+    onSuccess: (data: AuthenticationResponse) => void;
+    onError: (error: HttpError) => void;
+  }) => {
+    return useMutation<
+      AuthenticationResponse,
+      HttpError,
+      VerifyEmailCodeRequest
+    >({
+      mutationFn: authenticationApi.verifyEmailCode,
+      onSuccess,
+      onError,
+    });
+  },
+  useSendOtpEmail: ({
+    onSuccess,
+    onError,
+  }: {
+    onSuccess?: () => void;
+    onError?: (error: HttpError) => void;
+  }) => {
     return useMutation<void, HttpError, CreateOtpRequestBody>({
       mutationFn: authenticationApi.sendOtpEmail,
       onSuccess,
+      onError,
     });
   },
   useResetPassword: ({

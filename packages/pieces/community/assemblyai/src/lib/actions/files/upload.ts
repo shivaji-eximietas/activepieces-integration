@@ -4,6 +4,7 @@ import { getAssemblyAIClient } from '../../client';
 
 export const uploadFile = createAction({
   name: 'uploadFile',
+  classification: 'WRITE',
   auth: assemblyaiAuth,
   requireAuth: true,
   displayName: 'Upload File',
@@ -17,7 +18,7 @@ export const uploadFile = createAction({
   props: {
     file: Property.File({
       displayName: 'Audio File',
-      description: 'The File or URL of the audio or video file.',
+      description: 'Audio or video file to upload, then pass its URL to Transcribe.',
       required: true,
     }),
   },

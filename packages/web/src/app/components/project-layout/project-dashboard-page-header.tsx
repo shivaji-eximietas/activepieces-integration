@@ -1,7 +1,6 @@
+import { isNil, Permission } from '@activepieces/core-utils';
 import {
   ApFlagId,
-  isNil,
-  Permission,
   PlatformRole,
   ProjectType,
   UserStatus,
@@ -9,7 +8,7 @@ import {
 import { t } from 'i18next';
 import { UsersRound, Lock } from 'lucide-react';
 import { useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 
 import { AnimatedIconButton } from '@/components/custom/animated-icon-button';
 import { PageHeader } from '@/components/custom/page-header';
@@ -42,11 +41,25 @@ export const ProjectDashboardPageHeader = ({
   const { project } = projectCollectionUtils.useCurrentProject();
   const { platform } = platformHooks.useCurrentPlatform();
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<
-    'general' | 'members' | 'alerts' | 'pieces' | 'environment'
-  >('general');
+  const [settingsOpenByUser, setSettingsOpenByUser] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] =
+    useState<SettingsTab>('general');
   const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedTab = settingsTabOf(searchParams.get(SETTINGS_PARAM));
+  const settingsOpen = settingsOpenByUser || linkedTab !== null;
+  const setSettingsOpen = (open: boolean) => {
+    setSettingsOpenByUser(open);
+    if (open || linkedTab === null) return;
+    setSearchParams(
+      (params) => {
+        const next = new URLSearchParams(params);
+        next.delete(SETTINGS_PARAM);
+        return next;
+      },
+      { replace: true, state: location.state },
+    );
+  };
   const { projectMembers } = projectMembersHooks.useProjectMembers();
   const activeProjectMembers = projectMembers?.filter(
     (member) => member.user.status === UserStatus.ACTIVE,
@@ -85,12 +98,7 @@ export const ProjectDashboardPageHeader = ({
     (platform.plan.embeddingEnabled &&
       user?.platformRole === PlatformRole.ADMIN);
 
-  const getFirstAvailableTab = ():
-    | 'general'
-    | 'members'
-    | 'alerts'
-    | 'pieces'
-    | 'environment' => {
+  const getFirstAvailableTab = (): SettingsTab => {
     if (hasGeneralSettings) return 'general';
     if (
       project.type === ProjectType.TEAM &&
@@ -102,9 +110,10 @@ export const ProjectDashboardPageHeader = ({
   };
 
   const titleContent = (
-    <div className="flex items-center gap-1">
+    <div className="flex items-center gap-1 min-w-0">
       <ApProjectDisplay
         title={getProjectName(project)}
+        containerClassName="min-w-0"
         maxLengthToNotShowTooltip={30}
         titleClassName="text-sm font-medium"
         projectType={project.type}
@@ -113,7 +122,7 @@ export const ProjectDashboardPageHeader = ({
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Lock className="w-4 h-4" />
+              <Lock className="w-4 h-4 shrink-0" />
             </TooltipTrigger>
             <TooltipContent>
               <p>
@@ -129,11 +138,12 @@ export const ProjectDashboardPageHeader = ({
   );
 
   const rightContent = isProjectPage ? (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3 shrink-0">
       {showProjectMembersIcons && (
         <Button
           variant="ghost"
           className="gap-2"
+          data-testid="project-members-button"
           aria-label={`View ${activeProjectMembers?.length} team member${
             activeProjectMembers?.length !== 1 ? 's' : ''
           }`}
@@ -155,8 +165,11 @@ export const ProjectDashboardPageHeader = ({
           variant="ghost"
           size="sm"
           onClick={() => setInviteOpen(true)}
+          aria-label={t('Add Members')}
         >
-          <span className="text-sm font-medium">{t('Add Members')}</span>
+          <span className="hidden sm:inline text-sm font-medium">
+            {t('Add Members')}
+          </span>
         </AnimatedIconButton>
       )}
       <AnimatedIconButton
@@ -165,6 +178,8 @@ export const ProjectDashboardPageHeader = ({
         variant="ghost"
         size="icon"
         className="h-8 w-8"
+        aria-label={t('Project settings')}
+        data-testid="project-settings-button"
         onClick={() => {
           setSettingsInitialTab(getFirstAvailableTab());
           setSettingsOpen(true);
@@ -181,18 +196,30 @@ export const ProjectDashboardPageHeader = ({
         title={titleContent}
         description={description}
         rightContent={rightContent}
-        showSidebarToggle={true}
         className="min-w-full"
       />
       <InviteUserDialog open={inviteOpen} setOpen={setInviteOpen} />
       <ProjectSettingsDialog
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        initialTab={settingsInitialTab}
-        initialValues={{
-          projectName: project?.displayName,
-        }}
+        initialTab={linkedTab ?? settingsInitialTab}
       />
     </>
   );
 };
+
+function settingsTabOf(value: string | null): SettingsTab | null {
+  return SETTINGS_TABS.find((tab) => tab === value) ?? null;
+}
+
+const SETTINGS_PARAM = 'settings';
+
+type SettingsTab = 'general' | 'members' | 'alerts' | 'pieces' | 'environment';
+
+const SETTINGS_TABS: SettingsTab[] = [
+  'general',
+  'members',
+  'alerts',
+  'pieces',
+  'environment',
+];

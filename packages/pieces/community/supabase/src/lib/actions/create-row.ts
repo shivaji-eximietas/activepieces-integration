@@ -2,9 +2,11 @@ import { createAction, Property } from "@activepieces/pieces-framework";
 import { supabaseAuth } from '../auth';
 import { createClient } from "@supabase/supabase-js";
 import { supabaseCommon } from "../common/props";
+import { createRowActionOutputSchema } from '../output-schemas';
 
 export const createRow = createAction({
     name: 'create_row',
+    classification: 'WRITE',
     displayName: 'Create Row',
     description: 'Create a new row in a table',
     audience: 'both',
@@ -15,11 +17,12 @@ export const createRow = createAction({
         row_data: supabaseCommon.table_columns,
         return_row: Property.Checkbox({
             displayName: 'Return Created Row',
-            description: 'Whether to return the created row',
+            description: 'When off, the step outputs nothing.',
             required: false,
             defaultValue: true,
         }),
     },
+    outputSchema: createRowActionOutputSchema,
     async run(context) {
         const { table_name, row_data, return_row } = context.propsValue;
         const { url, apiKey } = context.auth.props;

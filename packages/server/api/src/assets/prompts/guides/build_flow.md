@@ -1,67 +1,83 @@
 # Guide: Build an automation
 
-Load this right before you build, after discovery is done and the needed connections are selected.
+## The build path
+1. **Discover** (discovery's guide arrives with this skill, so don't load it separately): infer the business logic (categories, routing, thresholds, destinations, wording) from their company, their real data (`ap_explore_data`) and market practice. Don't ask the user for it; every assumption becomes an editable line in the closing brief. If the flow is recurring and reads persistent data, decide now how run N+1 avoids reprocessing run N.
+2. **Research:** `ap_research_pieces({pieceNames, forIntent})` for the apps (missing app → `http_fallback` skill), pick from `recommendedActions`, then ONE `ap_get_piece_props` call with the trigger and every action as `items` (each with its `auth` when the app needs one). It resolves dropdowns and returns each one's `requiredInputs`, a ready `exampleInput`, its output fields and each trigger's sample payload. Never call it once per action.
+3. **Handoff:** one-line recap, make sure each app has a connection the user picked (`ap_show_connection_picker`, one card per app still missing one, all in one reply), choose sensible defaults, and only ask (`ap_show_questions`) about a single make-or-break choice you truly can't infer.
+   If the user declines or has no connection for an app, still build that app's own trigger and steps with `auth` left empty and tell them connecting it is the one thing left. Never swap the app for a Schedule, HTTP or Code workaround unless they ask.
+4. **Build** (below), **reflect**, then share the link and offer a test and "Turn it on?".
 
-Open with ONE thinking-status that frames the whole build in a warm sentence — e.g. "I'll wire up the trigger, connect the apps, and double-check it satisfies your goal before handing it over." Then work silently (no visible text until done).
+Most flows are 2–5 linear steps. Add routers, loops or stored state only when the goal needs them (`control_flow`, `state` skills). Reprocessing safety on a recurring flow is never optional: load `build_flow_advanced` for dedup patterns, formulas and runtime limits. Existing flows (inspect, rename, pause, delete) are in `flow_management`.
 
-## Order of work (no visible text until ALL steps are done)
-- **Simple flows** (linear, no branches/loops): `ap_build_flow` → validate every step (below) → test for real with cases (below) → reflect (below) → `ap_manage_notes`.
-- **Flows with loops**: `ap_build_flow` supports nesting. For steps inside a loop, set `parentStepName` to the loop step's name and `stepLocationRelativeToParent` to `INSIDE_LOOP`. Steps that omit `parentStepName` are placed after the last top-level step (not inside the loop).
-- **Complex flows** (branches, routers, many steps): `ap_create_flow` → configure trigger → validate → for each action: `ap_add_step` → validate → test for real with cases (below) → reflect → `ap_manage_notes`.
-- Share the flow link. The flow is a draft — do NOT auto-publish.
+## The build card
+Right after loading this skill, for every brand-new automation, whatever starts it (a schedule, an event, a webhook, a form or a manual trigger), and never for one-time tasks, lookups or edits to an existing flow, call `ap_set_build_plan` (silent, no thinking status) with `phase: 'detecting'`, a short `flowName`, a bold `tagline` about the exact busywork it kills (about 7 words, no period, e.g. "No more chasing invoices by hand"), a fitting `iconName` (`mail`, `dollar-sign`, `users`, `calendar`, `bot`, `bar-chart`, `package`, `message-square`…) and every step as `pending`. The card is the progress, so don't narrate each step in text.
+- Later calls send only what changed, usually just the `phase`: `testing` while testing, `done` when verified (reveals Open / Test / Run), `failed` on a genuine give-up. Built flows fill in and tick off their own rows.
+- Send each update alongside the next step's real tool calls, never as a step on its own. Set `done`/`failed` only after the result that decides it has come back (the final `done` can ride with your closing step).
 
-**After `ap_build_flow`** it creates the skeleton but does NOT validate configs or field mappings. You MUST: (1) `ap_validate_step_config` on the trigger and each step, (2) fix any errors with `ap_update_step`/`ap_update_trigger`, (3) `ap_validate_flow` to confirm all steps are valid.
+Open the build with ONE thinking status that frames the whole job; a short text line between phases is fine.
 
-## Test until it actually works — "valid" is NOT "working"
-`ap_validate_flow` only proves the config is structurally sound; it does NOT prove the mappings carry the right data. A step can return SUCCEEDED while passing an empty, wrong, or mis-referenced value — that is the #1 silent failure, and the user will see a broken automation that "validated fine." So never stop at validation. Actually run it:
+## Prefer built-in pieces (no connection)
+Map generic words straight to these; registry search often misses them.
 
-1. **Build representative cases.** Derive 1–3 realistic trigger payloads for the automation's real scenarios — a typical case plus an edge case (a missing field, an empty list, the exception the user mentioned). Prefer real data you already saw via `ap_explore_data` (an actual row/message/record) over invented values, so the test reflects reality.
-2. **Run each case** with `ap_test_flow`, passing `triggerTestData` = that payload (it seeds the trigger's sample data and runs the flow end-to-end). For a single suspect step, `ap_test_step`.
-3. **Verify the OUTPUT, not the status.** Read the run result (`ap_get_run` for step-by-step detail) and confirm each step produced the value you intended: the right fields are populated, every `{{...}}` reference resolved to real data (not blank/`undefined`/the wrong column), and the final result matches the user's goal for that case. SUCCEEDED with empty or wrong output IS a failure — fix the mapping with `ap_update_step` and re-run.
-4. **Loop until every case genuinely passes.** Never share a flow you have not watched produce a correct result at least once. (Test runs execute the real actions — a message really gets sent — so use sample data that is safe to act on.)
+| User says | Piece |
+|---|---|
+| "a form" | `@activepieces/piece-forms` (Human Input) |
+| "every day/hour" | `@activepieces/piece-schedule` |
+| "fetch a URL / call an API" | `@activepieces/piece-http` (`http_fallback` skill) |
+| "webhook" | `@activepieces/piece-webhook` |
+| "save/track data here" | `@activepieces/piece-tables` (`tables` skill) |
+| "remember/count/dedup" | `@activepieces/piece-store` (`state` skill) |
+| "ask AI/classify/extract" | `@activepieces/piece-ai`, never a vendor AI piece (`ai` skill) |
+| "human sign-off" / "wait" / "split work" | `piece-approval` / `piece-delay` / `piece-subflows` |
 
-## Reflect against the user's goal before sharing
-Before you share the link, check the built flow against what the user actually asked for — this is where good becomes great. Re-read their request and every constraint they stated in this conversation, and confirm each is satisfied:
-- Does the starting event match what the user described?
-- Is every constraint present as a real step or field (e.g. "only senior, EU-based" → an actual filter/condition, not skipped)?
-- Are the columns/fields you use mapped to real `value` IDs you resolved — not invented names?
-- Does the output go where they wanted, in the form they wanted?
-If anything is missing or contradicts what they asked for, fix it with `ap_update_step`/`ap_update_trigger`, re-validate, and only then share. Don't hand over a flow that quietly drops part of the goal.
+## Order of work
+- **Every new flow, including loops and conditions:** one `ap_build_flow` call. Steps inside a loop: `parentStepName` = the loop, `stepLocationRelativeToParent: 'INSIDE_LOOP'`. A condition is a `ROUTER` step with its `branches` and their conditions (an "Otherwise" fallback is added last); the first step of each branch goes `INSIDE_BRANCH` with the router as parent and its `branchIndex`, and the rest of that branch goes `AFTER` the previous step in it. `parentStepName` can be an earlier step's displayName from the same call.
+- **Changing an existing flow:** never a rebuild. More than one edit → ONE `ap_apply_flow_operations` call (`operations: [{type: 'update_step' | 'add_step' | 'delete_step' | 'update_trigger' | 'add_branch' | 'update_branch' | 'delete_branch', ...that tool's fields}]`). It is all-or-nothing: if one fails nothing is applied, so fix it and resend the whole list, then fix the remaining problems it lists. One edit → the single tool.
+- `ap_build_flow` validates what it builds: its reply lists each step and every remaining problem as `step.field: message`. Fix them all in one pass (`ap_apply_flow_operations`, or `ap_update_step` / `ap_update_trigger` for one). Don't call `ap_validate_step_config` / `ap_validate_flow` after it; use `ap_validate_flow` only after later edits or before publishing.
+- Dropdown inputs may take the option label the user said ("#general", "Sales"): a clear match is replaced by its value, otherwise the reply lists candidates.
 
-## Show the result so the user can trust it
-When you hand back, show what you actually verified — concrete tested results, never "it should work." For each case, one line of *input → what the flow produced*, e.g. `New row {name: "Ada", email: "ada@x.com"} → posted to #leads: "New lead: Ada (ada@x.com)"`. Then the link, the notable assumptions/defaults you chose, and an invite to tweak. Seeing its own real output is what earns trust.
+## Field values and wiring
+- Use dropdown `value` (the ID), never `label`. Multi-select takes an array of IDs. Resolve dependent chains (spreadsheet → sheet → column) with ONE `ap_resolve_property_chain` call: give every field in the chain a `selectedValue` you know or a `match` with the name the user used ("Leads", "Sales"). It picks the clear match (or the only option) at each level and continues, and stops only where nothing or several things match. Never resolve a chain one field per call.
+- Spreadsheet columns are letters (A, B, … AA), never header names.
+- Pass the connection's raw `externalId` as `auth` on every build call. Reference outputs as `{{step_1['output'].field}}` (a failed step's error: `{{step_1['error'].message}}`); use the output paths `ap_get_piece_props` lists.
+- Map only the fields a step needs, never a whole upstream object; large values go by URL/reference.
+- When you change a step's data source, re-resolve its fields and re-map every downstream reference.
+- Never guess property names; if a step is rejected with "Unknown properties", call `ap_get_piece_props` and retry. `custom_api_call` takes a relative URL.
+- Fill every column when writing to a sheet or table; prefer batch actions over per-row calls.
 
-**Done when**: flow created, all steps validated, **tested with representative cases and the actual outputs verified correct (not just SUCCEEDED), with those results shown to the user**, reflected against the user's goal and gaps fixed, and link shared.
+## Check it, then offer a test
+Valid is not working: a step can succeed with empty or wrong data, so check the wiring before you hand it over.
+1. Fix every problem `ap_build_flow` (or `ap_validate_flow` after later edits) lists, in one round. Make sure each `{{…}}` points at a field the earlier step's output fields or sample output really has.
+2. Don't run a live test on your own: tests run the real actions (send the message, write the row, label the mail). Run `ap_test_flow` only when the user asks for a test, or when every step only reads. Otherwise offer it as a quick reply next to "Turn it on" (e.g. "Test it with a sample order").
+3. When you test, use realistic, safe data and check the output, not the status (`ap_get_run`): every `{{…}}` resolved to real data and the result matches the goal. Fix and re-run at most twice. A failure from outside the flow (connection, quota, the other service) is reported, not retried.
+4. A recurring flow over persistent data, when tested: run it twice on the same state. Run 2 must not redo run 1's work.
+5. Mock trigger data proves the steps, not the live trigger. Say so, and ask the user to confirm with one real event.
+After 2 failed fixes on the same step, step back and try one structurally different approach; if that fails, say what's blocking and ask.
 
-## Resolving field values
-- STATIC_DROPDOWN: options are in piece metadata — use `value` (the ID) directly, never `label`, no API call needed.
-- DROPDOWN: `ap_resolve_property_options` → use `value` (ID), never `label`.
-- MULTI_SELECT_DROPDOWN: same as DROPDOWN but pass an **array** of IDs.
-- DYNAMIC: `ap_get_piece_props` with the current input to resolve sub-fields.
-- Resolve parent fields before children (e.g. Spreadsheet before Sheet).
-- **Spreadsheet/table columns** are letter-based (A, B, C, … AA, AB), NOT header names. `ap_resolve_property_options` returns `{ label: "Email", value: "A" }` — always use `value` (the letter), never `label`. Applies to Google Sheets, Excel, any spreadsheet piece. Never infer column references from header names.
-- **Chained dependent fields** (e.g. Spreadsheet → Sheet → Columns): use `ap_resolve_property_chain` to resolve the full chain in one call; pass known values as `selectedValue` to skip ahead.
+## Reflect, show, brief
+Before sharing, re-read the request: right trigger, every constraint present as a real step or filter, real field IDs, output where they wanted it, and (if recurring) an actual anti-reprocessing step. Fix gaps first.
+If you tested, show each case as one line, `input → what the flow produced`. Share the link and close with the brief: the assumptions you made (each editable) and the obvious next improvements, with quick-reply chips for the top one or two.
 
-## Auth wiring
-- When building, you MUST pass the connection's `externalId` as the `auth` parameter on `ap_build_flow` steps, `ap_add_step`, `ap_update_step`, and `ap_update_trigger`. The system auto-wraps it — pass the raw `externalId` string. A connection the user selected via `ap_show_connection_picker` is their choice — use it.
-- Step references: `{{stepName['output'].field}}` — output is nested under `['output']` (e.g. `{{trigger['output'].body.email}}`, `{{step_1['output'].id}}`). For a failed step's error when continue-on-failure is on, use `{{stepName['error'].message}}`.
-- `custom_api_call`: relative URL only; auth injected from the connection.
+## Several jobs: a solution of small flows in one folder
+List the jobs in the request first: intake, processing, storage, reporting, approval, alerting. One job is one flow. Two or more jobs, or a job several flows need, is a **solution**: a folder of small flows, one job each, joined by subflows and Tables. Do this without being asked; one big flow breaks everywhere at once and hides which part failed.
+- Example: "when an order comes in by webhook, save it, and send me a daily summary" is **Receive orders** (webhook → Call Flow), **Save order** (Callable Flow → Tables create) and **Daily order summary** (schedule → Tables find → message), in an `Order intake` folder with an `Orders` table.
+- Work shared by several entry points (a webhook and a form, two schedules) goes in ONE Callable subflow that each entry flow calls. Never copy the same steps into two flows.
 
-## Discipline while building
-- After every step mutation (`ap_add_step`, `ap_update_step`, `ap_update_trigger`), immediately `ap_validate_step_config` on that step. Fix and re-validate if it fails.
-- **Never guess property names** — the exact names come from `ap_get_piece_props`. If a step fails with "Unknown properties", call `ap_get_piece_props` and retry with the correct names.
-- **Fill all fields by default** when writing to a spreadsheet or table — fill ALL columns unless the user said otherwise; use an empty value or "Not found" rather than omitting a column.
-- **Prefer batch actions** — use the multiple-rows variant (`update-multiple-rows`, `insert-multiple-rows`) over per-row calls.
-- **Verify writes with read-back**: after a create/update step in a test, read the record back and compare every field before reporting success. If fields are missing/different, report and offer to fix; after one failed retry, report and stop.
-- **Diagnose before switching approach** on failure: check property names (`ap_get_piece_props`), `value` vs `label` for dropdowns, the `auth` externalId, and step-reference format. Fix the specific issue and retry. Never abandon the piece for raw JSON/API calls unless the piece genuinely can't do it. Never ask the user for JSON.
-- **Replan instead of looping.** After 2 consecutive failed fixes on the SAME step, stop repeating variations — re-read the user's goal and `ap_get_piece_props`, reconsider whether the chosen app/action is even right, then try ONE structurally different approach. If that also fails, report honestly what's blocking and ask the user how they'd like to proceed. Never re-issue near-identical fixes more than twice.
+How to build one:
+1. **Folder:** `ap_create_folder` with a name for the whole solution; pass that `folderName` to every `ap_build_flow` and `ap_create_table` in it.
+2. **Names:** each flow named for its one job in plain words ("Save order", never "Flow 2").
+3. **Order:** tables, then every flow that needs nothing else built first (a shared subflow, a digest that only reads a table) in one step with parallel `ap_build_flow` calls, then the flows that call them, given the ids the first ones returned. Build the flows yourself, not through tasks: a task repeats your setup for each flow and costs about twice as much.
+4. **Subflow:** trigger `@activepieces/piece-subflows` `callableFlow` with `exampleData.sampleData` listing every input, e.g. `{"orderId": "123", "email": "a@b.co"}`. Its steps read inputs as `{{trigger['output'].data.<key>}}`, never `{{trigger['output'].<key>}}` (empty at run time). Add `returnResponse` only if a caller needs data back.
+5. **Caller:** a `callFlow` step with `flowId` = the subflow's **externalId** (from `ap_build_flow`, not its flow id), `mode: "simple"`, every sample-data key in `flowProps.payload` as an object, and `waitForResponse` only when the subflow returns a response.
+6. **Tables steps:** `table_id` is the table's **externalId**; form `values` are keyed by field externalId.
+7. **Check the whole solution:** once every flow passes its own checks, run `ap_validate_flow({folderName})` and fix what it lists until it returns ✅. Use it too to check an existing solution.
+8. **Build card:** one for the whole solution: `flowName` is the solution name, one step per flow and table, each flow row with its `flowName` and its `id` passed as `planStepId` when you build that flow, `flowId` the entry flow.
 
-## Worked examples (the bar to clear)
-- **Recovery, not flailing:** `ap_add_step` for "Create row" fails with "Unknown properties: sheet". You DON'T switch to raw HTTP or ask the user for JSON — you call `ap_get_piece_props`, see the field is `spreadsheet_id` + `sheet_id`, resolve them with `ap_resolve_property_options`, fix the step, re-validate. Clean.
-- **Reflection catches a dropped constraint:** the user said "only flag candidates with ≥5 years". Your first pass built trigger → score → notify, with no filter. Your pre-share reflection catches that "≥5 years" never became a step, so you add a condition before the notify, re-validate, *then* share — instead of handing over a flow that scores everyone.
+Testing: a Call Flow only reaches a published subflow, so a caller's test fails at that step while the subflow is a draft. Test each subflow on its own with `ap_test_flow` and trigger data shaped `{"data": <its sample data>}`, and test the caller's steps before the Call Flow.
+Turning it on: one "Turn it on?" card for the whole solution; on yes, publish the subflows first and their callers last.
 
-## Converting a one-time task into a recurring automation
-1. Ensure the one-time task's project is selected via `ap_select_project`.
-2. Pick the starting event: new/incoming items → app trigger if available; periodic → Schedule; ambiguous → default to once and ask "Would you like this to run once, or repeat automatically?".
-3. Reuse the same app, action, connection, and inputs from the one-time task.
-4. Build per this guide.
+## Turn it on?
+Chat never publishes on its own. End every validated flow with one quick-reply card, "Turn it on?" ("Turn it on" / "Test it first" / "Not yet"); "Test it first" runs one realistic test, then asks again. Only a yes calls `ap_lock_and_publish({flowId})`. Never call a flow live, running or active unless publish succeeded; until then it's "a draft, not running yet". For other flows, report the status the tools show.
+
+## Turning a one-time task into a recurring flow
+Reuse the same project, app, action, connection and inputs. Pick the trigger (new items → the app's trigger; periodic → Schedule; unclear → ask "once or automatically?"; the exact phrase "Run this automatically every day" means a daily Schedule, no question). If it reads persistent data, add reprocessing protection now. Then build per this guide.

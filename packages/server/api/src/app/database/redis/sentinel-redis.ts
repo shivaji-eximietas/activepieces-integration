@@ -1,6 +1,7 @@
 import fs from 'fs'
-import { assertNotNullOrUndefined, isNil } from '@activepieces/shared'
+import { assertNotNullOrUndefined, isNil } from '@activepieces/core-utils'
 import Redis, { RedisOptions } from 'ioredis'
+import { baseRedisOptions } from './redis-options'
 import { RedisConnectionSettings } from './types'
 
 export async function createSentinelRedisConnection(settings: RedisConnectionSettings): Promise<Redis> {
@@ -16,7 +17,10 @@ export async function createSentinelRedisConnection(settings: RedisConnectionSet
     assertNotNullOrUndefined(sentinelName, 'Sentinel name is required')
 
 
-    const sentinels = sentinelList.split(',').map((sentinel) => {
+    const sentinelEntries = sentinelList.split(',')
+        .map((sentinel) => sentinel.trim())
+        .filter((sentinel) => sentinel.length > 0)
+    const sentinels = sentinelEntries.map((sentinel) => {
         const [host, port] = sentinel.split(':')
         return { host, port: Number.parseInt(port, 10) }
     })
@@ -24,7 +28,7 @@ export async function createSentinelRedisConnection(settings: RedisConnectionSet
     const tlsCa = readCAFile(sslCaFile)
     
     const redisOptions: RedisOptions = {
-        maxRetriesPerRequest: null,
+        ...baseRedisOptions,
         sentinels,
         name: sentinelName,
         username,

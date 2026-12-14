@@ -1,4 +1,4 @@
-import { isNil } from '@activepieces/shared';
+import { isNil } from '@activepieces/core-utils';
 import {
   AlignLeft,
   AtSign,
@@ -29,10 +29,7 @@ function FieldTypeIcon({
   format?: FieldFormat;
   className?: string;
 }) {
-  const iconClass = cn(
-    'h-3.5 w-3.5 shrink-0 text-muted-foreground/60',
-    className,
-  );
+  const iconClass = cn('h-3.5 w-3.5 shrink-0 text-gray-11', className);
 
   if (format === 'email') return <AtSign className={iconClass} />;
   if (format === 'url') return <Link2 className={iconClass} />;

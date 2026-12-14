@@ -5,13 +5,14 @@ import { DimoClient, getNumberExpression } from '../../common/helpers';
 import { CreateWebhookParams, WebhookInfo, WebhookPayload } from '../../common/types';
 import { TriggerField } from '../../common/constants';
 import { operatorStaticDropdown, verificationTokenInput } from '../../common/props';
-import { WebhookHandshakeStrategy } from '@activepieces/shared';
+import { WebhookHandshakeStrategy } from '@activepieces/pieces-framework';
 
 const TRIGGER_KEY = 'dimo-battery-power-trigger';
 
 export const batteryPowerTrigger = createTrigger({
 	auth: dimoAuth,
 	name: 'battery-power-trigger',
+	classification: 'READ',
 	displayName: 'Battery Current Power Trigger',
 	description: 'Triggers when vehicle battery current power meets the specified condition.',
 	aiMetadata: {

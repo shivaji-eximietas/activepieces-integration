@@ -2,13 +2,16 @@ import { createAction, Property } from '@activepieces/pieces-framework';
 import { airtableAuth } from '../auth';
 import { airtableCommon } from '../common';
 import { AirtableBase } from '../common/models';
+import { findBaseActionOutputSchema } from '../output-schemas';
 
 export const airtableFindBaseAction = createAction({
   auth: airtableAuth,
   name: 'airtable_find_base',
+  classification: 'SEARCH',
   displayName: 'Find Base',
   description: 'Find a base by its name or a keyword.',
-  audience: 'both',
+  audience: 'human',
+  outputSchema: findBaseActionOutputSchema,
   aiMetadata: {
     description:
       'Lists all accessible bases and returns those whose name contains the given keyword (case-insensitive substring match). Use to resolve a base ID from a name before other operations. Read-only and idempotent.',
@@ -16,8 +19,9 @@ export const airtableFindBaseAction = createAction({
   },
   props: {
     baseName: Property.ShortText({
-      displayName: 'Base Name or Keyword',
-      description: 'The name or keyword to search for within your base names.',
+      displayName: 'Base Name',
+      description: 'Bases whose name contains this text are returned.',
+      placeholder: 'e.g. CRM',
       required: true,
     }),
   },

@@ -1,4 +1,5 @@
-import { FlowRun, FlowRunStatus, isNil, SeekPage } from '@activepieces/shared';
+import { isNil, SeekPage } from '@activepieces/core-utils';
+import { FlowRun, FlowRunStatus } from '@activepieces/shared';
 import { ColumnDef } from '@tanstack/react-table';
 import { t } from 'i18next';
 import {
@@ -17,7 +18,7 @@ import { RowDataWithActions } from '@/components/custom/data-table';
 import { DataTableColumnHeader } from '@/components/custom/data-table/data-table-column-header';
 import { TruncatedColumnTextValue } from '@/components/custom/data-table/truncated-column-text-value';
 import { FormattedDate } from '@/components/custom/formatted-date';
-import { StatusIconWithText } from '@/components/custom/status-icon-with-text';
+import { StatusBadge } from '@/components/custom/status-badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -27,17 +28,21 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from '@/components/ui/hover-card';
+import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import {
+  TimelineBar,
+  isTimelineEmpty,
+} from '@/features/flow-runs/components/timeline-bar';
 import { flowRunUtils } from '@/features/flow-runs/utils/flow-run-utils';
 import { formatUtils } from '@/lib/format-utils';
-
-type SelectedRow = {
-  id: string;
-  status: FlowRunStatus;
-};
 
 type RunsTableColumnsProps = {
   data: SeekPage<FlowRun> | undefined;
@@ -78,10 +83,9 @@ export const runsTableColumns = ({
             table.toggleAllPageRowsSelected(isChecked);
 
             if (isChecked) {
-              const currentPageRows = table.getRowModel().rows.map((row) => ({
-                id: row.original.id,
-                status: row.original.status,
-              }));
+              const currentPageRows = table
+                .getRowModel()
+                .rows.map((row) => toSelectedRow(row.original));
 
               setSelectedRows((prev) => {
                 const uniqueRows = new Map<string, SelectedRow>([
@@ -114,10 +118,7 @@ export const runsTableColumns = ({
                   onClick={() => {
                     const currentPageRows = table
                       .getRowModel()
-                      .rows.map((row) => ({
-                        id: row.original.id,
-                        status: row.original.status,
-                      }));
+                      .rows.map((row) => toSelectedRow(row.original));
                     setSelectedRows(currentPageRows);
                     setSelectedAll(false);
                     setExcludedRows(new Set());
@@ -130,10 +131,7 @@ export const runsTableColumns = ({
                   className="cursor-pointer"
                   onClick={() => {
                     if (data?.data) {
-                      const allRows = data.data.map((row) => ({
-                        id: row.id,
-                        status: row.status,
-                      }));
+                      const allRows = data.data.map(toSelectedRow);
                       setSelectedRows(allRows);
                       setSelectedAll(true);
                       setExcludedRows(new Set());
@@ -175,10 +173,7 @@ export const runsTableColumns = ({
                 if (isChecked) {
                   setSelectedRows((prev) => [
                     ...prev,
-                    {
-                      id: row.original.id,
-                      status: row.original.status,
-                    },
+                    toSelectedRow(row.original),
                   ]);
                 } else {
                   setSelectedRows((prev) =>
@@ -210,9 +205,7 @@ export const runsTableColumns = ({
 
       return (
         <div className="flex items-center gap-2 text-left">
-          {!isNil(archivedAt) && (
-            <Archive className="size-4 text-muted-foreground" />
-          )}
+          {!isNil(archivedAt) && <Archive className="size-4 text-gray-11" />}
           <TruncatedColumnTextValue value={displayName} />
         </div>
       );
@@ -229,13 +222,15 @@ export const runsTableColumns = ({
     ),
     cell: ({ row }) => {
       const status = row.original.status;
-      const { variant, Icon } = flowRunUtils.getStatusIcon(status);
       return (
         <div className="text-left">
-          <StatusIconWithText
-            icon={Icon}
-            text={formatUtils.convertEnumToReadable(status)}
-            variant={variant}
+          <StatusBadge
+            status={status}
+            icon={flowRunUtils.getStatusIcon(status)}
+            text={
+              flowRunUtils.getStatusLabelOverride(status) ??
+              formatUtils.convertEnumToReadable(status)
+            }
           />
         </div>
       );
@@ -283,18 +278,31 @@ export const runsTableColumns = ({
             new Date(row.original.created).getTime()
           : undefined;
 
+      const durationValue = (
+        <div className="text-left flex items-center gap-2">
+          {row.original.finishTime && (
+            <>
+              <Hourglass className="h-4 w-4 text-gray-11" />
+              {formatUtils.formatDuration(duration)}
+            </>
+          )}
+        </div>
+      );
+
+      if (!isTimelineEmpty(row.original.timeline)) {
+        return (
+          <HoverCard openDelay={200} closeDelay={100}>
+            <HoverCardTrigger asChild>{durationValue}</HoverCardTrigger>
+            <HoverCardContent className="w-[28rem] p-3">
+              <TimelineBar timeline={row.original.timeline} />
+            </HoverCardContent>
+          </HoverCard>
+        );
+      }
+
       return (
         <Tooltip>
-          <TooltipTrigger>
-            <div className="text-left flex items-center gap-2">
-              {row.original.finishTime && (
-                <>
-                  <Hourglass className="h-4 w-4 text-muted-foreground" />
-                  {formatUtils.formatDuration(duration)}
-                </>
-              )}
-            </div>
-          </TooltipTrigger>
+          <TooltipTrigger>{durationValue}</TooltipTrigger>
           <TooltipContent side="bottom">
             {t(
               `Time waited before first execution attempt: ${formatUtils.formatDuration(
@@ -373,3 +381,19 @@ export const runsTableColumns = ({
     },
   },
 ];
+
+function toSelectedRow(run: FlowRun): SelectedRow {
+  return {
+    id: run.id,
+    status: run.status,
+    flowId: run.flowId,
+    flowVersionId: run.flowVersionId,
+  };
+}
+
+export type SelectedRow = {
+  id: string;
+  status: FlowRunStatus;
+  flowId: string;
+  flowVersionId: string;
+};

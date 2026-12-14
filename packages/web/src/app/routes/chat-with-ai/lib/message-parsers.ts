@@ -9,8 +9,38 @@ export function normalizePieceName(piece: string): string {
     : `@activepieces/piece-${shortName}`;
 }
 
+export function isConnectionPickerData(
+  input: Record<string, unknown>,
+): input is Record<string, unknown> & ConnectionPickerData {
+  return (
+    typeof input['piece'] === 'string' &&
+    input['piece'].length > 0 &&
+    typeof input['displayName'] === 'string'
+  );
+}
+
 export function isConnectionHealthy(status: string): boolean {
   return status === AppConnectionStatus.ACTIVE;
+}
+
+export function resolveConnectionCardState({
+  reconnectOnly,
+  connectionsFailed,
+  healthyCount,
+}: {
+  reconnectOnly: boolean;
+  connectionsFailed: boolean;
+  healthyCount: number;
+}): ConnectionCardState {
+  return {
+    offersOtherAccounts: !reconnectOnly && !connectionsFailed,
+    canContinue: !reconnectOnly && healthyCount > 0,
+    emptyMessage: connectionsFailed
+      ? 'loadFailed'
+      : reconnectOnly
+      ? 'pinnedAccountGone'
+      : 'noAccountYet',
+  };
 }
 
 export function getTextFromParts(parts: ChatUIMessage['parts']): string {
@@ -20,7 +50,23 @@ export function getTextFromParts(parts: ChatUIMessage['parts']): string {
     .join('');
 }
 
+export function parseAnswerPairs(text: string): AnswerPair[] {
+  return text
+    .split('\n')
+    .filter((line) => line.startsWith('- **'))
+    .map((line) => {
+      const match = line.match(/^- \*\*(.+?)\*\*\s*(.*)$/);
+      return match ? { question: match[1], answer: match[2] } : null;
+    })
+    .filter((p): p is AnswerPair => p !== null);
+}
+
 export type { MultiQuestion } from '@/features/chat/lib/chat-store-types';
+
+export type AnswerPair = {
+  question: string;
+  answer: string;
+};
 
 export type ConnectionPickerData = {
   piece: string;
@@ -35,8 +81,15 @@ export type ConnectionPickerData = {
 };
 
 export type ProjectPickerData = {
+  question?: string;
   suggestedProjects: Array<{
     name: string;
     id: string;
   }>;
+};
+
+export type ConnectionCardState = {
+  offersOtherAccounts: boolean;
+  canContinue: boolean;
+  emptyMessage: 'loadFailed' | 'pinnedAccountGone' | 'noAccountYet';
 };

@@ -1,4 +1,9 @@
-import { test, expect } from '../../../fixtures';
+import { gzipSync } from 'node:zlib';
+
+import { randomInt } from 'node:crypto';
+import { test } from '../../../fixtures';
+import { e2eFlows } from '../../../fixtures/flows';
+import { BuilderPage } from '../../../pages/builder.page';
 
 /**
  * EE: Bad piece isolation test.
@@ -10,11 +15,10 @@ import { test, expect } from '../../../fixtures';
  * Requires a platform admin token (EE only).
  */
 test.describe('Piece isolation — EE', () => {
-  test('broken custom piece does not prevent webhook flow from running', async ({ page, automationsPage, builderPage, request }) => {
+  test('broken custom piece does not prevent webhook flow from running', async ({ page, request, session, seed }) => {
     test.setTimeout(180000);
 
-    const token = await page.evaluate(() => localStorage.getItem('token'));
-    const authHeaders = { Authorization: `Bearer ${token}` };
+    const authHeaders = { Authorization: `Bearer ${session.token}` };
 
     // Upload a bad custom piece that has workspace:* in its dependencies.
     // The archive is a minimal tarball with a package.json that contains a
@@ -27,19 +31,7 @@ test.describe('Piece isolation — EE', () => {
       },
     });
 
-    const { Readable } = await import('node:stream');
-    const tar = await import('tar-stream');
-    const zlib = await import('node:zlib');
-
-    const pack = tar.pack();
-    pack.entry({ name: 'package/package.json' }, badPackageJson);
-    pack.finalize();
-
-    const chunks: Buffer[] = [];
-    for await (const chunk of pack.pipe(zlib.createGzip())) {
-      chunks.push(chunk as Buffer);
-    }
-    const tarball = Buffer.concat(chunks);
+    const tarball = createGzippedTarball('package/package.json', badPackageJson);
 
     // POST the broken piece archive to the platform pieces endpoint
     const uploadResponse = await request.post('/api/v1/pieces', {
@@ -58,39 +50,33 @@ test.describe('Piece isolation — EE', () => {
 
     // Even if the upload succeeds and bun fails to install the broken piece,
     // a regular Webhook flow must still execute successfully
-    await automationsPage.waitFor();
-    await automationsPage.newFlowFromScratch();
-
-    await builderPage.selectInitialTrigger({
-      piece: 'Webhook',
-      trigger: 'Catch Webhook'
+    const { webhookUrl } = await e2eFlows.publishWebhookEchoFlow({ seed });
+    const value = randomInt(1, 1000000);
+    await new BuilderPage(page).expectSyncWebhookResponse({
+      url: `${webhookUrl}/sync?value=${value}`,
+      expected: { value: String(value) },
     });
-
-    const webhookInput = page.locator('input.grow.bg-background');
-    const webhookUrl = await webhookInput.inputValue();
-
-    await builderPage.testTrigger();
-
-    const runVersion = Math.floor(Math.random() * 100000);
-    await page.context().request.get(`${webhookUrl}?runVersion=${runVersion}`);
-    await page.waitForTimeout(3000);
-
-    await builderPage.addAction({
-      piece: 'Webhook',
-      action: 'Return Response'
-    });
-
-    await page.locator('div.cm-activeLine.cm-line').fill('');
-    await page.locator('div.cm-activeLine.cm-line').fill(
-      '{"runVersion": "{{trigger[\'queryParams\'][\'runVersion\']}}"}'
-    );
-
-    await page.waitForTimeout(1000);
-    await builderPage.publishFlow();
-
-    const response = await page.context().request.get(`${webhookUrl}/sync?runVersion=${runVersion}`);
-    const body = await response.json();
-
-    expect(body.runVersion).toBe(runVersion.toString());
   });
 });
+
+// Build a minimal gzipped ustar archive in memory using only Node built-ins,
+// so the test does not depend on tar-stream (unavailable in the Checkly runtime)
+// or dynamic imports (unsupported in its sandbox). Numeric header fields (uid,
+// gid, mtime) are left as the zero-fill, which tar reads as 0.
+function createGzippedTarball(name: string, content: string): Buffer {
+  const data = Buffer.from(content, 'utf8');
+  const header = Buffer.alloc(512);
+  header.write(name, 0, 100, 'utf8');
+  header.write('0000644\0', 100, 8, 'utf8'); // mode
+  header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'utf8'); // size
+  header.write('0', 156, 1, 'utf8'); // typeflag: regular file
+  header.write('ustar\0', 257, 6, 'utf8'); // magic
+  header.write('00', 263, 2, 'utf8'); // version
+  header.fill(' ', 148, 156); // checksum field is spaces while summing
+  const checksum = header.reduce((sum, byte) => sum + byte, 0);
+  header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'utf8');
+  const padding = (512 - (data.length % 512)) % 512;
+  return gzipSync(
+    Buffer.concat([header, data, Buffer.alloc(padding), Buffer.alloc(1024)]),
+  );
+}

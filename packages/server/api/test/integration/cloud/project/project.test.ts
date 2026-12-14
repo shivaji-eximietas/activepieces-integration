@@ -1,17 +1,5 @@
-import {
-    ApiKeyResponseWithValue,
-    DefaultProjectRole,
-    FlowStatus,
-
-    Permission,
-    Platform,
-    PlatformRole,
-    PrincipalType,
-    Project,
-    ProjectType,
-    RoleType,
-    UpdateProjectPlatformRequest,
-    User } from '@activepieces/shared'
+import { Permission, RoleType } from '@activepieces/core-utils'
+import { ApiKeyResponseWithValue, DefaultProjectRole, FlowStatus, Platform, PlatformRole, PrincipalType, Project, ProjectType, UpdateProjectPlatformRequest, User } from '@activepieces/shared'
 import { faker } from '@faker-js/faker'
 import { FastifyInstance } from 'fastify'
 import { StatusCodes } from 'http-status-codes'
@@ -29,6 +17,7 @@ import {
     mockAndSaveBasicSetup,
     mockBasicUser,
 } from '../../../helpers/mocks'
+import { createMemberContext, createTestContext } from '../../../helpers/test-context'
 import { setupTestEnvironment, teardownTestEnvironment } from '../../../helpers/test-setup'
 
 let app: FastifyInstance | null = null
@@ -299,6 +288,41 @@ describe('Project API', () => {
             expect(response?.statusCode).toBe(StatusCodes.OK)
         })
 
+        it('it should persist and clear plan.activeFlowsLimit as platform owner with api key', async () => {
+            const { mockProject, mockApiKey } =
+                await createProjectAndPlatformAndApiKey()
+
+            const setResponse = await app?.inject({
+                method: 'POST',
+                url: '/api/v1/projects/' + mockProject.id,
+                body: {
+                    plan: {
+                        activeFlowsLimit: 5,
+                    },
+                },
+                headers: {
+                    authorization: `Bearer ${mockApiKey.value}`,
+                },
+            })
+            expect(setResponse?.statusCode).toBe(StatusCodes.OK)
+            expect(setResponse?.json().plan.activeFlowsLimit).toBe(5)
+
+            const clearResponse = await app?.inject({
+                method: 'POST',
+                url: '/api/v1/projects/' + mockProject.id,
+                body: {
+                    plan: {
+                        activeFlowsLimit: null,
+                    },
+                },
+                headers: {
+                    authorization: `Bearer ${mockApiKey.value}`,
+                },
+            })
+            expect(clearResponse?.statusCode).toBe(StatusCodes.OK)
+            expect(clearResponse?.json().plan.activeFlowsLimit).toBeNull()
+        })
+
         it('it should update project as platform owner', async () => {
             const { mockProject, mockPlatform, mockUser } =
                 await createProjectAndPlatformAndApiKey()
@@ -334,6 +358,150 @@ describe('Project API', () => {
             expect(response?.statusCode).toBe(StatusCodes.OK)
             const responseBody = response?.json()
             expect(responseBody.displayName).toBe(request.displayName)
+        })
+
+        it('sets and clears executionDataRetentionDays as platform owner', async () => {
+            const { mockProject, mockApiKey } = await createProjectAndPlatformAndApiKey()
+
+            const setResponse = await app?.inject({
+                method: 'POST',
+                url: '/api/v1/projects/' + mockProject.id,
+                body: { executionDataRetentionDays: 30 },
+                headers: {
+                    authorization: `Bearer ${mockApiKey.value}`,
+                },
+            })
+            expect(setResponse?.statusCode).toBe(StatusCodes.OK)
+            expect(setResponse?.json().executionDataRetentionDays).toBe(30)
+
+            const clearResponse = await app?.inject({
+                method: 'POST',
+                url: '/api/v1/projects/' + mockProject.id,
+                body: { executionDataRetentionDays: null },
+                headers: {
+                    authorization: `Bearer ${mockApiKey.value}`,
+                },
+            })
+            expect(clearResponse?.statusCode).toBe(StatusCodes.OK)
+            expect(clearResponse?.json().executionDataRetentionDays).toBeNull()
+        })
+
+        it('rejects a non-positive executionDataRetentionDays', async () => {
+            const { mockProject, mockApiKey } = await createProjectAndPlatformAndApiKey()
+
+            const response = await app?.inject({
+                method: 'POST',
+                url: '/api/v1/projects/' + mockProject.id,
+                body: { executionDataRetentionDays: 0 },
+                headers: {
+                    authorization: `Bearer ${mockApiKey.value}`,
+                },
+            })
+            expect(response?.statusCode).toBe(StatusCodes.BAD_REQUEST)
+        })
+
+        it('rejects executionDataRetentionDays outside the instance bounds', async () => {
+            const { mockProject, mockApiKey } = await createProjectAndPlatformAndApiKey()
+
+            const belowPausedFlowTimeout = await app?.inject({
+                method: 'POST',
+                url: '/api/v1/projects/' + mockProject.id,
+                body: { executionDataRetentionDays: 7 },
+                headers: {
+                    authorization: `Bearer ${mockApiKey.value}`,
+                },
+            })
+            expect(belowPausedFlowTimeout?.statusCode).toBe(StatusCodes.CONFLICT)
+
+            const aboveInstanceRetention = await app?.inject({
+                method: 'POST',
+                url: '/api/v1/projects/' + mockProject.id,
+                body: { executionDataRetentionDays: 90 },
+                headers: {
+                    authorization: `Bearer ${mockApiKey.value}`,
+                },
+            })
+            expect(aboveInstanceRetention?.statusCode).toBe(StatusCodes.CONFLICT)
+        })
+
+        it('ignores executionDataRetentionDays when the caller is not a platform admin', async () => {
+            const { mockPlatform, mockProject } = await mockAndSaveBasicSetup()
+
+            const { mockUser: memberUser } = await mockBasicUser({
+                user: {
+                    platformId: mockPlatform.id,
+                    platformRole: PlatformRole.MEMBER,
+                },
+            })
+
+            const role = createMockProjectRole({
+                platformId: mockPlatform.id,
+                type: RoleType.DEFAULT,
+                name: DefaultProjectRole.EDITOR,
+                permissions: [Permission.WRITE_PROJECT],
+            })
+            await db.save('project_role', role)
+
+            const membership = createMockProjectMember({
+                platformId: mockPlatform.id,
+                projectId: mockProject.id,
+                userId: memberUser.id,
+                projectRoleId: role.id,
+            })
+            await db.save('project_member', membership)
+
+            const testToken = await generateMockToken({
+                type: PrincipalType.USER,
+                id: memberUser.id,
+                projectId: mockProject.id,
+                platform: { id: mockPlatform.id },
+            })
+
+            const request: UpdateProjectPlatformRequest = {
+                displayName: faker.animal.bird(),
+                executionDataRetentionDays: 7,
+            }
+            const response = await app?.inject({
+                method: 'POST',
+                url: '/api/v1/projects/' + mockProject.id,
+                body: request,
+                headers: {
+                    authorization: `Bearer ${testToken}`,
+                },
+            })
+
+            expect(response?.statusCode).toBe(StatusCodes.OK)
+            const responseBody = response?.json()
+            expect(responseBody.displayName).toBe(request.displayName)
+            expect(responseBody.executionDataRetentionDays).toBeNull()
+        })
+
+        it('ignores maxConcurrentJobs and plan when the caller is not a platform admin', async () => {
+            const ctx = await createTestContext(app!, { plan: { billedTeamProjectsLimit: null } })
+
+            const adminResponse = await ctx.post(`/v1/projects/${ctx.project.id}`, {
+                maxConcurrentJobs: 1,
+                plan: { activeFlowsLimit: 1 },
+            })
+            expect(adminResponse.statusCode).toBe(StatusCodes.OK)
+            expect(adminResponse.json().maxConcurrentJobs).toBe(1)
+            expect(adminResponse.json().plan.activeFlowsLimit).toBe(1)
+
+            const projectAdminCtx = await createMemberContext(app!, ctx, {
+                projectRole: DefaultProjectRole.ADMIN,
+            })
+            const displayName = faker.animal.bird()
+            const memberResponse = await projectAdminCtx.post(`/v1/projects/${ctx.project.id}`, {
+                displayName,
+                maxConcurrentJobs: 500,
+                plan: { activeFlowsLimit: 10000 },
+            })
+
+            expect(memberResponse.statusCode).toBe(StatusCodes.OK)
+            const memberBody = memberResponse.json()
+            expect(memberBody.displayName).toBe(displayName)
+            expect(memberBody.maxConcurrentJobs).toBe(1)
+            expect(memberBody.plan.activeFlowsLimit).toBe(1)
         })
 
         it('Fails if user is not platform owner', async () => {
@@ -467,7 +635,7 @@ describe('Project API', () => {
     })
 
     describe('Delete Project endpoint', () => {
-        it('Soft deletes project by id', async () => {
+        it('Deletes project by id', async () => {
             // arrange
             const { mockOwner, mockPlatform, mockProject } = await mockAndSaveBasicSetup()
 
@@ -494,8 +662,8 @@ describe('Project API', () => {
 
             // assert
             expect(response?.statusCode).toBe(StatusCodes.NO_CONTENT)
-            const deletedProject = await databaseConnection().getRepository('project').findOne({ where: { id: mockProjectToDelete.id }, withDeleted: true })
-            expect(deletedProject!.deleted).not.toBeNull()
+            const deletedProject = await databaseConnection().getRepository('project').findOneBy({ id: mockProjectToDelete.id })
+            expect(deletedProject).toBeNull()
         })
 
         it('Succeeds if project has enabled flows', async () => {
@@ -1235,6 +1403,32 @@ describe('Project API', () => {
             const projectIds = body.flatMap((entry) => entry.projects.map((p) => p.id))
             expect(projectIds).toContain(projectOne.id)
             expect(projectIds).toContain(projectTwo.id)
+        })
+
+        it('marks only the platforms the caller owns', async () => {
+            const { mockOwner, mockPlatform: ownPlatform, mockUserIdentity } = await mockAndSaveBasicSetup()
+            const { mockPlatform: otherPlatform } = await mockAndSaveBasicSetup()
+            const memberOnOther = createMockUser({
+                identityId: mockUserIdentity.id,
+                platformId: otherPlatform.id,
+                platformRole: PlatformRole.MEMBER,
+            })
+            await db.save('user', memberOnOther)
+            const token = await generateMockToken({
+                type: PrincipalType.USER,
+                id: mockOwner.id,
+                platform: { id: ownPlatform.id },
+            })
+
+            const response = await app?.inject({
+                method: 'GET',
+                url: '/api/v1/platforms',
+                headers: { authorization: `Bearer ${token}` },
+            })
+
+            expect(response?.statusCode).toBe(StatusCodes.OK)
+            const ownershipByPlatform = Object.fromEntries((response?.json() as Array<{ platformId: string, isOwner: boolean }>).map((entry) => [entry.platformId, entry.isOwner]))
+            expect(ownershipByPlatform).toStrictEqual({ [ownPlatform.id]: true, [otherPlatform.id]: false })
         })
 
         it('rejects API key (USER-only endpoint)', async () => {

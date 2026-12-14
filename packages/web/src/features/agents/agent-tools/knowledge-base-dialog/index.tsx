@@ -3,6 +3,7 @@ import {
   AgentTool,
   AgentToolType,
   KnowledgeBaseSourceType,
+  mcpToolNameUtils,
 } from '@activepieces/shared';
 import { useQuery } from '@tanstack/react-query';
 import { t } from 'i18next';
@@ -89,7 +90,9 @@ function KnowledgeBaseDialogContent({
 
   const fileOptions = (kbFiles ?? []).map((f) => ({
     value: f.id,
-    label: f.displayName,
+    label: f.updating
+      ? t('{name} (Updating index)', { name: f.displayName })
+      : f.displayName,
   }));
 
   const tableOptions = (tablesData?.data ?? []).map((table) => ({
@@ -102,7 +105,7 @@ function KnowledgeBaseDialogContent({
     setSourceId(id);
     setSourceName(name);
     if (!editingKbTool) {
-      setToolName(slugify(name));
+      setToolName(mcpToolNameUtils.suggestToolName(name));
     }
   };
 
@@ -119,9 +122,6 @@ function KnowledgeBaseDialogContent({
         handleSourceSelect(kbFile.id, kbFile.displayName);
         toast(t('File uploaded successfully'));
       },
-      onError: () => {
-        toast.error(t('Failed to upload file'));
-      },
     });
 
     if (fileInputRef.current) {
@@ -135,10 +135,11 @@ function KnowledgeBaseDialogContent({
       return;
     }
 
+    const resolvedToolName = mcpToolNameUtils.toValidToolName(toolName.trim());
     const isDuplicate = tools.some(
       (tool) =>
-        tool.toolName === toolName.trim() &&
-        (!editingKbTool || editingKbTool.toolName !== toolName.trim()),
+        tool.toolName === resolvedToolName &&
+        (!editingKbTool || editingKbTool.toolName !== resolvedToolName),
     );
     if (isDuplicate) {
       toast.error(t('A tool with this name already exists'));
@@ -147,7 +148,7 @@ function KnowledgeBaseDialogContent({
 
     const newTool: AgentKnowledgeBaseTool = {
       type: AgentToolType.KNOWLEDGE_BASE,
-      toolName: toolName.trim(),
+      toolName: resolvedToolName,
       sourceType,
       sourceId: sourceId.trim(),
       sourceName: sourceName.trim(),
@@ -222,6 +223,7 @@ function KnowledgeBaseDialogContent({
               <input
                 ref={fileInputRef}
                 type="file"
+                data-testid="agent-knowledge-base-file-input"
                 accept=".pdf,.txt,.csv,.docx"
                 className="hidden"
                 onChange={handleFileUpload}
@@ -271,7 +273,7 @@ function KnowledgeBaseDialogContent({
                 : t('e.g., products_catalog')
             }
           />
-          <p className="text-xs text-muted-foreground">
+          <p className="text-xs text-gray-11">
             {t(
               'A unique name for the agent to reference this knowledge source',
             )}
@@ -289,13 +291,6 @@ function KnowledgeBaseDialogContent({
       </DialogFooter>
     </DialogContent>
   );
-}
-
-function slugify(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_|_$/g, '');
 }
 
 type AgentKnowledgeBaseDialogProps = {

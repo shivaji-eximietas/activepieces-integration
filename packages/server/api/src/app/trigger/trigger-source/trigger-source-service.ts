@@ -1,10 +1,14 @@
-import { ActivepiecesError, apId, ErrorCode, FlowId, FlowVersion, isNil, PopulatedTriggerSource, TemplateTelemetryEventType, TriggerSource } from '@activepieces/shared'
+import { ActivepiecesError, apId, ErrorCode, FlowId, isNil, tryCatch } from '@activepieces/core-utils'
+import { TriggerStrategy } from '@activepieces/pieces-framework'
+import { FlowVersion, PopulatedTriggerSource, TemplateTelemetryEventType, TriggerSource } from '@activepieces/shared'
 import { FastifyBaseLogger } from 'fastify'
-import { In } from 'typeorm'
+import { EntityManager, In } from 'typeorm'
 import { repoFactory } from '../../core/db/repo-factory'
+import { transaction } from '../../core/db/transaction'
 import { flowVersionService } from '../../flows/flow-version/flow-version.service'
 import { templateTelemetryService } from '../../template/template-telemetry/template-telemetry.service'
 import { jobQueue } from '../../workers/job-queue/job-queue'
+import { appEventRoutingService } from '../app-event-routing/app-event-routing.service'
 import { flowTriggerSideEffect } from './flow-trigger-side-effect'
 import { TriggerSourceEntity } from './trigger-source-entity'
 import { triggerUtils } from './trigger-utils'
@@ -14,11 +18,11 @@ export const triggerSourceRepo = repoFactory(TriggerSourceEntity)
 export const triggerSourceService = (log: FastifyBaseLogger) => {
     return {
         async enable(params: EnableTriggerParams): Promise<TriggerSource> {
-            const { flowVersion, projectId, simulate, templateId } = params
+            const { flowVersion, projectId, simulate, templateId, isRepublish, isTriggerUnchanged } = params
             log.info({
-                flowId: flowVersion.flowId,
-                flowVersionId: flowVersion.id,
-                projectId,
+                flow: { id: flowVersion.flowId },
+                flowVersion: { id: flowVersion.id },
+                project: { id: projectId },
                 simulate,
             }, '[triggerSourceService#enable] Enabling trigger source')
             const pieceTrigger = await triggerUtils(log).getPieceTriggerOrThrow({ flowVersion, projectId })
@@ -29,6 +33,7 @@ export const triggerSourceService = (log: FastifyBaseLogger) => {
                     simulate,
                 },
                 withDeleted: true,
+                order: { created: 'DESC' },
             })
             if (!isNil(existingTriggerSource)) {
                 await jobQueue(log).removeRepeatingJob({ flowVersionId: existingTriggerSource.flowVersionId })
@@ -51,28 +56,51 @@ export const triggerSourceService = (log: FastifyBaseLogger) => {
                 simulate,
             }
             const triggerSource = await triggerSourceRepo().save(triggerSourceWithouSchedule)
-            const { scheduleOptions } = await flowTriggerSideEffect(log).enable({
-                flowId: flowVersion.flowId,
-                flowVersionId: flowVersion.id,
-                projectId,
-                pieceName: flowVersion.trigger.settings.pieceName,
-                pieceTrigger,
-                simulate,
+            const enableResult = await tryCatch(async () => {
+                const { scheduleOptions } = await flowTriggerSideEffect(log).enable({
+                    flowId: flowVersion.flowId,
+                    flowVersionId: flowVersion.id,
+                    projectId,
+                    pieceName: flowVersion.trigger.settings.pieceName,
+                    pieceTrigger,
+                    simulate,
+                    isRepublish,
+                    isTriggerUnchanged,
+                    previousSchedule: existingTriggerSource?.schedule ?? undefined,
+                })
+                return triggerSourceRepo().save({
+                    ...triggerSource,
+                    schedule: scheduleOptions,
+                })
             })
+            if (enableResult.error !== null) {
+                const { error: rollbackError } = await tryCatch(() => triggerSourceRepo().softDelete({
+                    id: triggerSource.id,
+                    projectId,
+                }))
+                log.warn({
+                    flow: { id: flowVersion.flowId },
+                    flowVersion: { id: flowVersion.id },
+                    project: { id: projectId },
+                    error: enableResult.error.message,
+                    ...(isNil(rollbackError) ? {} : { rollbackError: rollbackError.message }),
+                }, '[triggerSourceService#enable] Rolled back trigger source after enable failure')
+                throw enableResult.error
+            }
 
             if (templateId) {
                 templateTelemetryService(log).sendEvent({
-                    eventType: TemplateTelemetryEventType.ACTIVATE,
-                    templateId,
-                    flowId: flowVersion.flowId,
+                    event: {
+                        eventType: TemplateTelemetryEventType.ACTIVATE,
+                        templateId,
+                        flowId: flowVersion.flowId,
+                    },
+                    projectId,
                 })
             }
 
             log.info('[triggerSourceService#enable] Enabled flow trigger side effect')
-            return triggerSourceRepo().save({
-                ...triggerSource,
-                schedule: scheduleOptions,
-            })
+            return enableResult.data
         },
         async get(params: GetTriggerParams): Promise<TriggerSource | null> {
             const { projectId, id } = params
@@ -150,8 +178,8 @@ export const triggerSourceService = (log: FastifyBaseLogger) => {
         async disable(params: DisableTriggerParams): Promise<void> {
             const { projectId, flowId, simulate, templateId } = params
             log.info({
-                flowId,
-                projectId,
+                flow: { id: flowId },
+                project: { id: projectId },
                 simulate,
             }, '[triggerSourceService#disable] Disabling trigger source')
             const triggerSource = await triggerSourceRepo().findOneBy({
@@ -173,23 +201,68 @@ export const triggerSourceService = (log: FastifyBaseLogger) => {
                     pieceTrigger,
                     simulate,
                     ignoreError: params.ignoreError,
+                    isRepublish: params.isRepublish,
+                    isTriggerUnchanged: params.isTriggerUnchanged,
                 })
                 log.info('[triggerSourceService#disable] Disabled flow trigger side effect')
             }
-            await triggerSourceRepo().softDelete({
-                id: triggerSource.id,
-                projectId,
+            await transaction(async (entityManager) => {
+                await lockLiveSourcesOfFlow({ flowId, projectId, entityManager })
+                await triggerSourceRepo(entityManager).softDelete({
+                    id: triggerSource.id,
+                    projectId,
+                })
+                if (pieceTrigger?.type === TriggerStrategy.APP_WEBHOOK) {
+                    await deleteAppEventListenersIfUnused({ flowId, projectId, otherSourceSimulate: !simulate, entityManager })
+                }
             })
             log.info('[triggerSourceService#disable] Soft deleted trigger source')
             if (templateId) {
                 templateTelemetryService(log).sendEvent({
-                    eventType: TemplateTelemetryEventType.DEACTIVATE,
-                    templateId,
-                    flowId,
+                    event: {
+                        eventType: TemplateTelemetryEventType.DEACTIVATE,
+                        templateId,
+                        flowId,
+                    },
+                    projectId,
                 })
             }
         },
     }
+}
+
+async function lockLiveSourcesOfFlow({ flowId, projectId, entityManager }: LockLiveSourcesOfFlowParams): Promise<void> {
+    await triggerSourceRepo(entityManager).find({
+        where: { flowId, projectId },
+        order: { id: 'ASC' },
+        lock: { mode: 'pessimistic_write' },
+    })
+}
+
+async function deleteAppEventListenersIfUnused({ flowId, projectId, otherSourceSimulate, entityManager }: DeleteAppEventListenersIfUnusedParams): Promise<void> {
+    const otherSourceExists = await triggerSourceRepo(entityManager).existsBy({
+        flowId,
+        projectId,
+        simulate: otherSourceSimulate,
+        type: TriggerStrategy.APP_WEBHOOK,
+    })
+    if (otherSourceExists) {
+        return
+    }
+    await appEventRoutingService.deleteListeners({ projectId, flowId, entityManager })
+}
+
+type LockLiveSourcesOfFlowParams = {
+    flowId: FlowId
+    projectId: string
+    entityManager: EntityManager
+}
+
+type DeleteAppEventListenersIfUnusedParams = {
+    flowId: FlowId
+    projectId: string
+    otherSourceSimulate: boolean
+    entityManager: EntityManager
 }
 
 type ExistsByFlowIdParams = {
@@ -225,6 +298,8 @@ type DisableTriggerParams = {
     simulate: boolean
     ignoreError: boolean
     templateId?: string
+    isRepublish?: boolean
+    isTriggerUnchanged?: boolean
 }
 
 type EnableTriggerParams = {
@@ -232,4 +307,6 @@ type EnableTriggerParams = {
     projectId: string
     simulate: boolean
     templateId?: string
+    isRepublish?: boolean
+    isTriggerUnchanged?: boolean
 }

@@ -1,3 +1,4 @@
+import { ApErrorParams, ErrorCode } from '@activepieces/core-utils';
 import {
   AddPieceRequestBody,
   ApFlagId,
@@ -41,8 +42,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { flagsHooks } from '@/hooks/flags-hooks';
 import { platformHooks } from '@/hooks/platform-hooks';
+import { AdminControl, adminControl } from '@/lib/admin-control';
 import { api } from '@/lib/api';
 import { authenticationSession } from '@/lib/authentication-session';
 
@@ -65,6 +72,10 @@ const InstallPieceDialog = ({
 }: InstallPieceDialogProps) => {
   const { platform } = platformHooks.useCurrentPlatform();
   const isEnabled = platform.plan.managePiecesEnabled;
+  const lockedOnPlan = !platform.plan.customPiecesEnabled;
+  const lockedReason = t(
+    'Installing custom pieces is not available on your plan.',
+  );
   const [isOpen, setIsOpen] = useState(false);
 
   const { data: privatePiecesEnabled } = flagsHooks.useFlag<boolean>(
@@ -143,38 +154,74 @@ const InstallPieceDialog = ({
     },
     onError: (error) => {
       if (api.isError(error)) {
-        switch (error.response?.status) {
-          case HttpStatusCode.Conflict:
-            form.setError('root.serverError', {
-              message: t(
-                'A piece with this name and version is already installed. Please update the version number in package.json and try again.',
-              ),
-            });
-            break;
-          default:
-            form.setError('root.serverError', {
-              message: t('Something went wrong, please try again later'),
-            });
-            break;
+        if (error.response?.status === HttpStatusCode.Conflict) {
+          form.setError('root.serverError', {
+            message: t(
+              'A piece with this name and version is already installed. Please update the version number in package.json and try again.',
+            ),
+          });
+          return;
         }
+        const responseData = error.response?.data as ApErrorParams | undefined;
+        if (
+          responseData?.code === ErrorCode.ENGINE_OPERATION_FAILURE &&
+          responseData.params.message
+        ) {
+          form.setError('root.serverError', {
+            message: responseData.params.message,
+          });
+          return;
+        }
+        form.setError('root.serverError', {
+          message: t('Something went wrong, please try again later'),
+        });
       }
     },
   });
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => setIsOpen(open)}>
-      <DialogTrigger asChild>
-        <AnimatedIconButton icon={PlusIcon} iconSize={16} size="sm">
-          {t('Install Piece')}
-        </AnimatedIconButton>
-      </DialogTrigger>
+      {lockedOnPlan ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span
+              className="inline-flex"
+              tabIndex={0}
+              role="button"
+              aria-disabled
+              aria-label={lockedReason}
+            >
+              <AnimatedIconButton
+                icon={PlusIcon}
+                iconSize={16}
+                size="sm"
+                disabled
+              >
+                {t('Install Piece')}
+              </AnimatedIconButton>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>{lockedReason}</TooltipContent>
+        </Tooltip>
+      ) : (
+        <DialogTrigger asChild>
+          <AnimatedIconButton
+            {...adminControl(AdminControl.PIECES_INSTALL_OPEN)}
+            icon={PlusIcon}
+            iconSize={16}
+            size="sm"
+          >
+            {t('Install Piece')}
+          </AnimatedIconButton>
+        </DialogTrigger>
+      )}
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t('Install a piece')}</DialogTitle>
           <DialogDescription>
             <ApMarkdown
               markdown={
-                'Use this to install a [custom piece]("https://www.activepieces.com/docs/build-pieces/building-pieces/create-action") that you (or someone else) created. Once the piece is installed, you can use it in the flow builder.\n\nWarning: Make sure you trust the author as the piece will have access to your flow data and it might not be compatible with the current version of Activepieces.'
+                'Use this to install a [custom piece](https://www.activepieces.com/docs/build-pieces/building-pieces/create-action) that you (or someone else) created. Once the piece is installed, you can use it in the flow builder.\n\nWarning: Make sure you trust the author as the piece will have access to your flow data and it might not be compatible with the current version of Activepieces.'
               }
             />
           </DialogDescription>
@@ -209,7 +256,10 @@ const InstallPieceDialog = ({
                     }}
                     defaultValue={PackageType.REGISTRY}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger
+                      id="packageType"
+                      data-testid="install-piece-package-type"
+                    >
                       <SelectValue defaultValue={PackageType.REGISTRY} />
                     </SelectTrigger>
                     <SelectContent>
@@ -247,7 +297,6 @@ const InstallPieceDialog = ({
                         id="pieceName"
                         type="text"
                         placeholder="@activepieces/piece-name"
-                        className="rounded-sm"
                       />
                       <FormMessage />
                     </FormItem>
@@ -267,7 +316,6 @@ const InstallPieceDialog = ({
                         id="pieceVersion"
                         type="text"
                         placeholder="0.0.1"
-                        className="rounded-sm"
                       />
                       <FormMessage />
                     </FormItem>
@@ -290,6 +338,7 @@ const InstallPieceDialog = ({
                     <Input
                       {...fieldProps}
                       id="pieceArchive"
+                      data-testid="install-piece-archive"
                       type="file"
                       onChange={(event) => {
                         const file = event.target.files?.[0];
@@ -299,7 +348,6 @@ const InstallPieceDialog = ({
                         }
                       }}
                       placeholder={t('Package archive')}
-                      className="rounded-sm"
                     />
                     <FormMessage />
                   </FormItem>
@@ -312,7 +360,11 @@ const InstallPieceDialog = ({
                 {form.formState.errors.root.serverError.message}
               </FormMessage>
             )}
-            <Button loading={isPending} type="submit">
+            <Button
+              {...adminControl(AdminControl.PIECES_INSTALL_SUBMIT)}
+              loading={isPending}
+              type="submit"
+            >
               {t('Install')}
             </Button>
           </form>

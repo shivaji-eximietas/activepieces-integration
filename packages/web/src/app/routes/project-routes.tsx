@@ -1,4 +1,4 @@
-import { Permission } from '@activepieces/shared';
+import { Permission } from '@activepieces/core-utils';
 import React, { Suspense } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 
@@ -6,40 +6,61 @@ import { PageTitle } from '@/app/components/page-title';
 import { RouteLoadingBar } from '@/components/custom/route-loading-bar';
 import { useEmbedding } from '@/components/providers/embed-provider';
 import { ApTableStateProvider } from '@/features/tables';
+import { lazyWithRetry } from '@/lib/lazy-with-retry';
 import { routesThatRequireProjectId } from '@/lib/route-utils';
+import { shellHandles } from '@/lib/shell-handle';
 
-import { BuilderLayout } from '../components/builder-layout';
-import { ProjectDashboardLayout } from '../components/project-layout';
 import { AfterImportFlowRedirect } from '../guards/after-import-flow-redirect';
+import { AgentsFlagGuard } from '../guards/agents-flag-guard';
 import { RoutePermissionGuard } from '../guards/permission-guard';
 import { ProjectRouterWrapper } from '../guards/project-route-wrapper';
 
+import { ApprovalsPage } from './approvals';
 import { AutomationsPage } from './automations';
-const FlowBuilderPage = React.lazy(() =>
-  import('./flows/id').then((m) => ({ default: m.FlowBuilderPage })),
+import { LegacyPiecesRedirect } from './mcp-server/legacy-pieces-redirect';
+import { McpReachGuard } from './mcp-server/mcp-reach-guard';
+import { RedirectKeepingHash } from './redirect-keeping-hash';
+
+const AgentEditorPage = lazyWithRetry(
+  () => import('./agents/id').then((m) => ({ default: m.AgentEditorPage })),
+  'agent-editor',
 );
-const AnalyticsPage = React.lazy(() => import('./impact'));
-const LeaderboardPage = React.lazy(() => import('./leaderboard'));
-const ProjectReleasesPage = React.lazy(() =>
-  import('./project-release').then((m) => ({
-    default: m.ProjectReleasesPage,
-  })),
+const FlowBuilderPage = lazyWithRetry(
+  () => import('./flows/id').then((m) => ({ default: m.FlowBuilderPage })),
+  'flow-builder',
 );
-const ViewRelease = React.lazy(() => import('./project-release/view-release'));
-const RunsPage = React.lazy(() =>
-  import('./runs').then((m) => ({ default: m.RunsPage })),
+const McpServerPage = lazyWithRetry(() => import('./mcp-server'), 'mcp-server');
+const ProjectReleasesPage = lazyWithRetry(
+  () =>
+    import('./project-release').then((m) => ({
+      default: m.ProjectReleasesPage,
+    })),
+  'project-releases',
 );
-const FlowRunPage = React.lazy(() =>
-  import('./runs/id').then((m) => ({ default: m.FlowRunPage })),
+const ViewRelease = lazyWithRetry(
+  () => import('./project-release/view-release'),
+  'view-release',
 );
-const AppConnectionsPage = React.lazy(() =>
-  import('./connections').then((m) => ({ default: m.AppConnectionsPage })),
+const RunsPage = lazyWithRetry(
+  () => import('./runs').then((m) => ({ default: m.RunsPage })),
+  'runs',
 );
-const VariablesPage = React.lazy(() =>
-  import('./variables').then((m) => ({ default: m.VariablesPage })),
+const FlowRunPage = lazyWithRetry(
+  () => import('./runs/id').then((m) => ({ default: m.FlowRunPage })),
+  'flow-run',
 );
-const ApTableEditorPage = React.lazy(() =>
-  import('./tables/id').then((m) => ({ default: m.ApTableEditorPage })),
+const AppConnectionsPage = lazyWithRetry(
+  () =>
+    import('./connections').then((m) => ({ default: m.AppConnectionsPage })),
+  'connections',
+);
+const VariablesPage = lazyWithRetry(
+  () => import('./variables').then((m) => ({ default: m.VariablesPage })),
+  'variables',
+);
+const ApTableEditorPage = lazyWithRetry(
+  () => import('./tables/id').then((m) => ({ default: m.ApTableEditorPage })),
+  'table-editor',
 );
 
 const SettingsRerouter = () => {
@@ -70,100 +91,123 @@ const automationsPagePermissions = [
   Permission.READ_FOLDER,
 ];
 
+const agentEditorElement = (
+  <AgentsFlagGuard>
+    <RoutePermissionGuard requiredPermissions={[Permission.READ_AGENT]}>
+      <PageTitle title="Agent">
+        <SuspenseWrapper>
+          <AgentEditorPage />
+        </SuspenseWrapper>
+      </PageTitle>
+    </RoutePermissionGuard>
+  </AgentsFlagGuard>
+);
+
 export const projectRoutes = [
   ...ProjectRouterWrapper({
+    path: routesThatRequireProjectId.singleAgent,
+    handle: shellHandles.project,
+    element: agentEditorElement,
+  }),
+  ...ProjectRouterWrapper({
+    path: routesThatRequireProjectId.singleAgentRuns,
+    handle: shellHandles.project,
+    element: agentEditorElement,
+  }),
+  ...ProjectRouterWrapper({
     path: routesThatRequireProjectId.automations,
+    handle: shellHandles.projectWithHeader,
     element: (
-      <ProjectDashboardLayout>
-        <RoutePermissionGuard requiredPermissions={automationsPagePermissions}>
-          <PageTitle title="Flows">
-            <SuspenseWrapper>
-              <AutomationsPage />
-            </SuspenseWrapper>
-          </PageTitle>
-        </RoutePermissionGuard>
-      </ProjectDashboardLayout>
+      <RoutePermissionGuard requiredPermissions={automationsPagePermissions}>
+        <PageTitle title="Flows">
+          <SuspenseWrapper>
+            <AutomationsPage />
+          </SuspenseWrapper>
+        </PageTitle>
+      </RoutePermissionGuard>
     ),
   }),
   ...ProjectRouterWrapper({
     path: routesThatRequireProjectId.flows,
-    element: <Navigate to={routesThatRequireProjectId.automations} replace />,
+    handle: shellHandles.projectWithHeader,
+    element: (
+      <RedirectKeepingHash to={routesThatRequireProjectId.automations} />
+    ),
   }),
   ...ProjectRouterWrapper({
     path: routesThatRequireProjectId.singleFlow,
+    handle: shellHandles.builder,
     element: (
       <RoutePermissionGuard requiredPermissions={Permission.READ_FLOW}>
         <PageTitle title="Builder">
-          <BuilderLayout>
-            <SuspenseWrapper>
-              <FlowBuilderPage />
-            </SuspenseWrapper>
-          </BuilderLayout>
+          <SuspenseWrapper>
+            <FlowBuilderPage />
+          </SuspenseWrapper>
         </PageTitle>
       </RoutePermissionGuard>
     ),
   }),
   ...ProjectRouterWrapper({
     path: '/flow-import-redirect/:flowId',
+    handle: shellHandles.builder,
     element: <AfterImportFlowRedirect></AfterImportFlowRedirect>,
   }),
   ...ProjectRouterWrapper({
     path: routesThatRequireProjectId.singleRun,
+    handle: shellHandles.builder,
     element: (
       <RoutePermissionGuard requiredPermissions={Permission.READ_RUN}>
         <PageTitle title="Flow Run">
-          <BuilderLayout>
-            <SuspenseWrapper>
-              <FlowRunPage />
-            </SuspenseWrapper>
-          </BuilderLayout>
+          <SuspenseWrapper>
+            <FlowRunPage />
+          </SuspenseWrapper>
         </PageTitle>
       </RoutePermissionGuard>
     ),
   }),
   ...ProjectRouterWrapper({
     path: routesThatRequireProjectId.runs,
+    handle: shellHandles.projectWithHeader,
     element: (
-      <ProjectDashboardLayout>
-        <RoutePermissionGuard requiredPermissions={Permission.READ_RUN}>
-          <PageTitle title="Runs">
-            <SuspenseWrapper>
-              <RunsPage />
-            </SuspenseWrapper>
-          </PageTitle>
-        </RoutePermissionGuard>
-      </ProjectDashboardLayout>
+      <RoutePermissionGuard requiredPermissions={Permission.READ_RUN}>
+        <PageTitle title="Runs">
+          <SuspenseWrapper>
+            <RunsPage />
+          </SuspenseWrapper>
+        </PageTitle>
+      </RoutePermissionGuard>
     ),
   }),
   ...ProjectRouterWrapper({
     path: routesThatRequireProjectId.singleRelease,
+    handle: shellHandles.projectWithHeader,
     element: (
-      <ProjectDashboardLayout>
-        <PageTitle title="Releases">
-          <SuspenseWrapper>
-            <ViewRelease />
-          </SuspenseWrapper>
-        </PageTitle>
-      </ProjectDashboardLayout>
+      <PageTitle title="Releases">
+        <SuspenseWrapper>
+          <ViewRelease />
+        </SuspenseWrapper>
+      </PageTitle>
     ),
   }),
   ...ProjectRouterWrapper({
     path: routesThatRequireProjectId.tables,
-    element: <Navigate to={routesThatRequireProjectId.automations} replace />,
+    handle: shellHandles.projectWithHeader,
+    element: (
+      <RedirectKeepingHash to={routesThatRequireProjectId.automations} />
+    ),
   }),
   ...ProjectRouterWrapper({
     path: routesThatRequireProjectId.singleTable,
+    handle: shellHandles.builder,
     element: (
       <HideTablesGuard>
         <RoutePermissionGuard requiredPermissions={Permission.READ_TABLE}>
           <PageTitle title="Table">
-            <BuilderLayout>
-              <ApTableStateProvider>
-                <SuspenseWrapper>
-                  <ApTableEditorPage />
-                </SuspenseWrapper>
-              </ApTableStateProvider>
-            </BuilderLayout>
+            <ApTableStateProvider>
+              <SuspenseWrapper>
+                <ApTableEditorPage />
+              </SuspenseWrapper>
+            </ApTableStateProvider>
           </PageTitle>
         </RoutePermissionGuard>
       </HideTablesGuard>
@@ -171,76 +215,77 @@ export const projectRoutes = [
   }),
   ...ProjectRouterWrapper({
     path: routesThatRequireProjectId.connections,
+    handle: shellHandles.projectWithHeader,
     element: (
-      <ProjectDashboardLayout>
-        <RoutePermissionGuard
-          requiredPermissions={Permission.READ_APP_CONNECTION}
-        >
-          <PageTitle title="Connections">
-            <SuspenseWrapper>
-              <AppConnectionsPage />
-            </SuspenseWrapper>
-          </PageTitle>
-        </RoutePermissionGuard>
-      </ProjectDashboardLayout>
+      <RoutePermissionGuard
+        requiredPermissions={Permission.READ_APP_CONNECTION}
+      >
+        <PageTitle title="Connections">
+          <SuspenseWrapper>
+            <AppConnectionsPage />
+          </SuspenseWrapper>
+        </PageTitle>
+      </RoutePermissionGuard>
     ),
   }),
   ...ProjectRouterWrapper({
     path: routesThatRequireProjectId.variables,
+    handle: shellHandles.projectWithHeader,
     element: (
-      <ProjectDashboardLayout>
-        <RoutePermissionGuard requiredPermissions={Permission.READ_VARIABLE}>
-          <PageTitle title="Variables">
-            <SuspenseWrapper>
-              <VariablesPage />
-            </SuspenseWrapper>
-          </PageTitle>
-        </RoutePermissionGuard>
-      </ProjectDashboardLayout>
+      <RoutePermissionGuard requiredPermissions={Permission.READ_VARIABLE}>
+        <PageTitle title="Variables">
+          <SuspenseWrapper>
+            <VariablesPage />
+          </SuspenseWrapper>
+        </PageTitle>
+      </RoutePermissionGuard>
     ),
   }),
   ...ProjectRouterWrapper({
     path: routesThatRequireProjectId.releases,
+    handle: shellHandles.projectWithHeader,
     element: (
-      <ProjectDashboardLayout>
-        <PageTitle title="Releases">
+      <PageTitle title="Releases">
+        <SuspenseWrapper>
+          <ProjectReleasesPage />
+        </SuspenseWrapper>
+      </PageTitle>
+    ),
+  }),
+  ...ProjectRouterWrapper({
+    path: routesThatRequireProjectId.approvals,
+    handle: shellHandles.projectWithHeader,
+    element: (
+      <RoutePermissionGuard requiredPermissions={Permission.READ_FLOW}>
+        <PageTitle title="Pending approvals">
           <SuspenseWrapper>
-            <ProjectReleasesPage />
+            <ApprovalsPage />
           </SuspenseWrapper>
         </PageTitle>
-      </ProjectDashboardLayout>
+      </RoutePermissionGuard>
     ),
   }),
   ...ProjectRouterWrapper({
     path: routesThatRequireProjectId.settings,
-    element: (
-      <ProjectDashboardLayout>
-        <SettingsRerouter></SettingsRerouter>
-      </ProjectDashboardLayout>
-    ),
+    handle: shellHandles.projectWithHeader,
+    element: <SettingsRerouter></SettingsRerouter>,
   }),
   {
-    path: '/impact',
-    element: (
-      <ProjectDashboardLayout>
-        <PageTitle title="Impact">
-          <SuspenseWrapper>
-            <AnalyticsPage />
-          </SuspenseWrapper>
-        </PageTitle>
-      </ProjectDashboardLayout>
-    ),
+    path: '/mcp-server/pieces',
+    handle: shellHandles.project,
+    element: <LegacyPiecesRedirect />,
   },
   {
-    path: '/leaderboard',
+    path: '/mcp-server/:tab?',
+    handle: shellHandles.project,
     element: (
-      <ProjectDashboardLayout>
-        <PageTitle title="Leaderboard">
+      <McpReachGuard>
+        <PageTitle title="MCP Server">
           <SuspenseWrapper>
-            <LeaderboardPage />
+            <McpServerPage />
           </SuspenseWrapper>
         </PageTitle>
-      </ProjectDashboardLayout>
+      </McpReachGuard>
     ),
   },
 ];

@@ -1,19 +1,5 @@
-import {
-    CreateScimGroupRequest,
-    DefaultProjectRole,
-    isNil,
-    parseScimFilter,
-    ProjectType,
-    ReplaceScimGroupRequest,
-    SCIM_GROUP_SCHEMA,
-    SCIM_LIST_RESPONSE_SCHEMA,
-    ScimError,
-    ScimGroupMember,
-    ScimGroupResource,
-    ScimListResponse,
-    ScimPatchRequest,
-    UserStatus,
-} from '@activepieces/shared'
+import { isNil } from '@activepieces/core-utils'
+import { CreateScimGroupRequest, DefaultProjectRole, parseScimFilter, ProjectType, ReplaceScimGroupRequest, SCIM_GROUP_SCHEMA, SCIM_LIST_RESPONSE_SCHEMA, ScimError, ScimGroupMember, ScimGroupResource, ScimListResponse, ScimPatchRequest, UserStatus } from '@activepieces/shared'
 
 import { FastifyBaseLogger } from 'fastify'
 import { StatusCodes } from 'http-status-codes'
@@ -232,6 +218,7 @@ export const scimGroupService = (log: FastifyBaseLogger) => ({
                         userId,
                         projectId,
                         platformId,
+                        log,
                     })
                 }
             }
@@ -318,8 +305,9 @@ async function removeMemberFromProject(params: {
     userId: string
     projectId: string
     platformId: string
+    log: FastifyBaseLogger
 }): Promise<void> {
-    const { userId, projectId, platformId } = params
+    const { userId, projectId, platformId, log } = params
 
     const member = await projectMemberRepo().findOneBy({
         userId,
@@ -328,7 +316,7 @@ async function removeMemberFromProject(params: {
     })
 
     if (!isNil(member)) {
-        await projectMemberRepo().delete({ id: member.id })
+        await projectMemberService(log).delete(projectId, member.id)
     }
 }
 

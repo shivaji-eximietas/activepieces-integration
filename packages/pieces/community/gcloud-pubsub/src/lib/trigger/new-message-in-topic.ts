@@ -7,6 +7,7 @@ import { common } from '../common';
 export const newMessageInTopic = createTrigger({
   auth: googlePubsubAuth,
   name: 'new_message_in_topic',
+  classification: 'READ',
   displayName: 'New Message',
   description: 'Trigger when a new message is sended.',
   aiMetadata: {
@@ -85,7 +86,6 @@ export const newMessageInTopic = createTrigger({
     }
   },
   async run(context) {
-    console.debug('payload received', context.payload.body);
     const payloadBody = context.payload.body as PayloadBody;
     const { data } = payloadBody.message;
     const object = data

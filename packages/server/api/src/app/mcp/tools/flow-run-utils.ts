@@ -1,5 +1,10 @@
-import { apId, FlowActionType, FlowOperationType, FlowRun, FlowRunStatus, flowStructureUtil, FlowTriggerType, isFlowRunStateTerminal, isNil, McpToolResult, RunEnvironment, SampleDataFileType, StepLocationRelativeToParent, StepOutputStatus, tryCatch, UpdateActionRequest } from '@activepieces/shared'
+import { FlowId, formatPieceError, isNil, isObject, omit, ProjectId, spreadIfDefined, tryCatch, tryCatchSync, tryParseFriendlyPieceError, UserId } from '@activepieces/core-utils'
+import { piecePropertiesUtils } from '@activepieces/pieces-framework'
+import { largeResultUtils, MAX_TOOL_RESULT_BYTES } from '@activepieces/server-utils'
+import { CodeAction, createKeyForFormInput, FlowActionType, FlowOperationType, FlowRun, FlowRunStatus, flowStructureUtil, FlowTriggerType, isFlowRunStateTerminal, McpToolResult, PieceAction, RunEnvironment, SampleDataFileType, Step, StepOutputStatus, UpdateActionRequest } from '@activepieces/shared'
+import dayjs from 'dayjs'
 import { FastifyBaseLogger } from 'fastify'
+import { ActionRunResult, actionRunService } from '../../action-run/action-run.service'
 import { flowService } from '../../flows/flow/flow.service'
 import { flowRunService, isOutsideRetentionWindow } from '../../flows/flow-run/flow-run-service'
 import { sampleDataService } from '../../flows/step-run/sample-data.service'
@@ -8,12 +13,18 @@ import { AppSystemProp } from '../../helper/system/system-props'
 import { projectService } from '../../project/project-service'
 import { mcpUtils } from './mcp-utils'
 
+const ACTION_RUN_STEP_NAME = 'step_1'
+
 const POLL_INTERVAL_MS = 2000
 const MAX_WAIT_MS = 120_000
+// The actionable part of an API error (which field, what format, allowed values) often lands past
+// 300 chars, so the agent never saw it. Keep the head but allow enough to carry the real guidance.
+const ERROR_SUMMARY_MAX_LENGTH = 900
 
-export async function executeFlowTest({ flowId, projectId, stepName, triggerTestData, log }: {
-    flowId: string
-    projectId: string
+export async function executeFlowTest({ flowId, projectId, userId, stepName, triggerTestData, log }: {
+    flowId: FlowId
+    projectId: ProjectId
+    userId?: UserId
     stepName?: string
     triggerTestData?: Record<string, unknown>
     log: FastifyBaseLogger
@@ -27,6 +38,7 @@ export async function executeFlowTest({ flowId, projectId, stepName, triggerTest
         return { content: [{ type: 'text', text: '❌ Flow trigger is not configured. Use ap_update_trigger to set up the trigger before testing.' }] }
     }
 
+    const usedMockTriggerData = !isNil(triggerTestData)
     let warning = ''
     if (stepName) {
         const step = flowStructureUtil.getStep(stepName, flow.version.trigger)
@@ -56,7 +68,8 @@ export async function executeFlowTest({ flowId, projectId, stepName, triggerTest
         const updatedFlow = await flowService(log).update({
             id: flow.id,
             projectId,
-            userId: null,
+            userId,
+            previousFlow: flow,
             platformId: project.platformId,
             operation: {
                 type: FlowOperationType.UPDATE_SAMPLE_DATA_INFO,
@@ -64,6 +77,8 @@ export async function executeFlowTest({ flowId, projectId, stepName, triggerTest
             },
         })
         flow = updatedFlow
+        warning += '⚠️ This test ran on mock trigger data you supplied, not a real trigger event. A passing test here does NOT prove the live flow works: if the real trigger payload uses different field names or casing than your mock, downstream steps will read empty values in production. Verify your mock keys match a real sample (e.g. trigger the flow once for real, or check the trigger sample shape). When reporting this to the user, describe it as "tested with sample data" — NEVER claim it was "verified with real runs".\n\n'
+        warning += buildTriggerShapeHint(flow.version.trigger)
     }
 
     const flowRun = await flowRunService(log).test({
@@ -92,16 +107,25 @@ export async function executeFlowTest({ flowId, projectId, stepName, triggerTest
         }
     }
 
-    return { content: [{ type: 'text', text: warning + formatRunResult(completedRun) }] }
+    return {
+        content: [{ type: 'text', text: warning + formatRunResult(completedRun) }],
+        structuredContent: {
+            usedMockTriggerData,
+            runId: completedRun.id,
+            status: completedRun.status,
+            failedStepName: completedRun.failedStep?.name ?? null,
+        },
+    }
 }
 
-export async function executeAdhocAction({
+export async function executePieceActionRun({
     projectId,
     pieceName,
     pieceVersion,
     actionName,
     input,
     connectionExternalId,
+    fullOutput,
     log,
 }: {
     projectId: string
@@ -110,9 +134,13 @@ export async function executeAdhocAction({
     actionName: string
     input?: Record<string, unknown>
     connectionExternalId?: string
+    fullOutput?: boolean
     log: FastifyBaseLogger
 }): Promise<McpToolResult> {
-    const authError = mcpUtils.validateAuth(connectionExternalId)
+    const inputWithoutAuth = omit(input ?? {}, ['auth'])
+    const effectiveExternalId = mcpUtils.resolveConnectionExternalId({ connectionExternalId, input })
+
+    const authError = mcpUtils.validateAuth(effectiveExternalId)
     if (authError) {
         return authError
     }
@@ -127,6 +155,7 @@ export async function executeAdhocAction({
         componentName: actionName,
         componentType: 'action',
         projectId,
+        ...spreadIfDefined('version', pieceVersion),
         log,
     })
     if ('error' in lookup && lookup.error) {
@@ -135,8 +164,8 @@ export async function executeAdhocAction({
     const { piece, component: action, pieceName: resolvedPieceName } = lookup
 
     const resolvedInput: Record<string, unknown> = {
-        ...(input ?? {}),
-        ...(connectionExternalId !== undefined && { auth: `{{connections['${connectionExternalId}']}}` }),
+        ...inputWithoutAuth,
+        ...(effectiveExternalId !== undefined && { auth: `{{connections['${effectiveExternalId}']}}` }),
     }
 
     // createCustomApiCallAction wraps url in DynamicProperties, expecting { url: string } not a flat string
@@ -144,18 +173,22 @@ export async function executeAdhocAction({
         resolvedInput.url = { url: resolvedInput.url }
     }
 
+    // Empty-able container props (OBJECT/ARRAY) like custom_api_call's required headers/queryParams
+    // mean "none" when omitted — fill them so a first-shot call isn't bounced for an empty bag.
+    const coercedInput = piecePropertiesUtils.coerceInput({ props: action.props, input: mcpUtils.coerceEmptyContainerInputs({ props: action.props, input: resolvedInput }) })
+
     const diagnosis = mcpUtils.diagnosePieceProps({
         props: action.props,
-        input: resolvedInput,
+        input: coercedInput,
         pieceAuth: piece.auth,
         requireAuth: action.requireAuth,
         componentType: 'action',
     })
     if (diagnosis.unknownKeys.length > 0) {
-        return { content: [{ type: 'text', text: `❌ ${diagnosis.parts.join(' ')}` }] }
+        return { content: [{ type: 'text', text: `❌ ${diagnosis.parts.join(' ')}` }], isError: true }
     }
-    if (diagnosis.missing.length > 0) {
-        return { content: [{ type: 'text', text: `❌ Cannot run action: ${diagnosis.parts.join(' ')}` }] }
+    if (diagnosis.missing.length > 0 || diagnosis.invalidEnums.length > 0) {
+        return { content: [{ type: 'text', text: `❌ Cannot run action: ${diagnosis.parts.join(' ')}` }], isError: true }
     }
 
     const { data: project, error: projectError } = await tryCatch(
@@ -165,114 +198,175 @@ export async function executeAdhocAction({
         return mcpUtils.mcpToolError('Failed to load project', projectError)
     }
 
-    const resolvedPieceVersion = pieceVersion ?? piece.version
+    const pieceSettings: Record<string, unknown> = {
+        pieceName: resolvedPieceName,
+        pieceVersion: piece.version,
+        actionName: action.name,
+        input: coercedInput,
+        propertySettings: {},
+        errorHandlingOptions: mcpUtils.buildErrorHandlingOptions({}),
+    }
+    await mcpUtils.fillDefaultsForMissingOptionalProps({ settings: pieceSettings, platformId: project.platformId, log })
 
-    const { data: flow, error: flowError } = await tryCatch(
-        () => flowService(log).create({
-            projectId,
-            request: { displayName: `__adhoc_${apId()}__`, projectId },
-        }),
+    const parsedAction = UpdateActionRequest.safeParse({
+        type: FlowActionType.PIECE,
+        name: ACTION_RUN_STEP_NAME,
+        displayName: action.displayName,
+        valid: true,
+        settings: pieceSettings,
+    })
+    if (!parsedAction.success || parsedAction.data.type !== FlowActionType.PIECE) {
+        const message = parsedAction.success
+            ? 'expected a piece action'
+            : parsedAction.error.issues.map(e => `${e.path.join('.')}: ${e.message}`).join('; ')
+        return { content: [{ type: 'text', text: `❌ Invalid action configuration: ${message}` }], isError: true }
+    }
+    const step: PieceAction = { ...parsedAction.data, lastUpdatedDate: dayjs().toISOString() }
+
+    const { data: actionRun, error: runError } = await tryCatch(() => actionRunService(log).run({
+        projectId,
+        platformId: project.platformId,
+        step,
+    }))
+    if (runError) {
+        log.error({ error: runError, project: { id: projectId } }, 'executePieceActionRun failed')
+        return mcpUtils.mcpToolError('Failed to run action', runError)
+    }
+
+    if (actionRun.status === FlowRunStatus.TIMEOUT && actionRun.neverStarted) {
+        return {
+            content: [{
+                type: 'text',
+                text: `⏳ ${action.displayName} never started — nothing ran and nothing was written. Run ID: ${actionRun.id}. Safe to retry as-is.`,
+            }],
+            structuredContent: { errorSummary: 'The action never started, so nothing ran.' },
+            isError: true,
+        }
+    }
+
+    if (actionRun.status === FlowRunStatus.TIMEOUT) {
+        return {
+            content: [{
+                type: 'text',
+                text: `⏳ ${action.displayName} timed out before it finished. Run ID: ${actionRun.id}. It may have partially completed, so do not re-run it blindly — check the app for a write from this attempt first, or ask the user.`,
+            }],
+            structuredContent: { errorSummary: 'The action timed out before it finished and may have partially completed.', runId: actionRun.id },
+            isError: true,
+        }
+    }
+
+    if (actionRun.status === FlowRunStatus.INTERNAL_ERROR) {
+        return {
+            content: [{
+                type: 'text',
+                text: `❌ ${action.displayName} failed with INTERNAL_ERROR — the engine crashed while loading or executing the piece. Run ID: ${actionRun.id}.`,
+            }],
+            structuredContent: { errorSummary: 'The step couldn\'t start — something went wrong loading it.', ...(actionRun.neverStarted ? {} : { runId: actionRun.id }) },
+            isError: true,
+        }
+    }
+
+    return formatPieceActionRunResult({ outcome: actionRun, runId: actionRun.id, displayName: action.displayName, actionName: action.name, fullOutput })
+}
+
+export async function executeCodeActionRun({
+    projectId,
+    code,
+    packageJson,
+    input,
+    log,
+}: {
+    projectId: string
+    code: string
+    packageJson?: string
+    input?: Record<string, unknown>
+    log: FastifyBaseLogger
+}): Promise<CodeActionRunResult> {
+    const { data: project, error: projectError } = await tryCatch(
+        () => projectService(log).getOneOrThrow(projectId),
     )
-    if (flowError) {
-        return mcpUtils.mcpToolError('Failed to create adhoc flow', flowError)
+    if (projectError) {
+        return { status: 'internal_error', errorMessage: 'Failed to load project.' }
     }
 
-    try {
-        const triggerName = flow.version.trigger.name
-
-        const flowWithTrigger = await flowService(log).update({
-            id: flow.id,
-            projectId,
-            userId: null,
-            platformId: project.platformId,
-            operation: {
-                type: FlowOperationType.UPDATE_TRIGGER,
-                request: {
-                    name: triggerName,
-                    displayName: 'Manual',
-                    valid: true,
-                    type: FlowTriggerType.EMPTY,
-                    settings: {},
-                },
-            },
-        })
-
-        const stepName = flowStructureUtil.findUnusedName(flowWithTrigger.version.trigger)
-
-        const pieceSettings: Record<string, unknown> = {
-            pieceName: resolvedPieceName,
-            pieceVersion: resolvedPieceVersion,
-            actionName: action.name,
-            input: resolvedInput,
-            propertySettings: {},
+    const parsedAction = UpdateActionRequest.safeParse({
+        type: FlowActionType.CODE,
+        name: ACTION_RUN_STEP_NAME,
+        displayName: 'Run code',
+        valid: true,
+        settings: {
+            sourceCode: { code, packageJson: packageJson ?? '{}' },
+            input: input ?? {},
             errorHandlingOptions: mcpUtils.buildErrorHandlingOptions({}),
-        }
-        await mcpUtils.fillDefaultsForMissingOptionalProps({ settings: pieceSettings, platformId: project.platformId, log })
+        },
+    })
+    if (!parsedAction.success || parsedAction.data.type !== FlowActionType.CODE) {
+        const message = parsedAction.success
+            ? 'expected a code action'
+            : parsedAction.error.issues.map(e => `${e.path.join('.')}: ${e.message}`).join('; ')
+        return { status: 'internal_error', errorMessage: `Invalid code configuration: ${message}` }
+    }
+    const step: CodeAction = { ...parsedAction.data, lastUpdatedDate: dayjs().toISOString() }
 
-        const parsedAction = UpdateActionRequest.safeParse({
-            type: FlowActionType.PIECE,
-            name: stepName,
-            displayName: action.displayName,
-            valid: true,
-            settings: pieceSettings,
-        })
-        if (!parsedAction.success) {
-            const message = parsedAction.error.issues.map(e => `${e.path.join('.')}: ${e.message}`).join('; ')
-            return { content: [{ type: 'text', text: `❌ Invalid action configuration: ${message}` }] }
-        }
+    const { data: actionRun, error: runError } = await tryCatch(() => actionRunService(log).run({
+        projectId,
+        platformId: project.platformId,
+        step,
+    }))
+    if (runError) {
+        log.error({ error: runError, project: { id: projectId } }, 'executeCodeActionRun failed')
+        return { status: 'internal_error', errorMessage: 'Failed to run code.' }
+    }
 
-        const flowWithStep = await flowService(log).update({
-            id: flow.id,
-            projectId,
-            userId: null,
-            platformId: project.platformId,
-            operation: {
-                type: FlowOperationType.ADD_ACTION,
-                request: {
-                    parentStep: triggerName,
-                    stepLocationRelativeToParent: StepLocationRelativeToParent.AFTER,
-                    action: parsedAction.data,
-                },
-            },
-        })
+    return mapCodeResult(actionRun)
+}
 
-        const flowRun = await flowRunService(log).test({
-            projectId,
-            flowVersionId: flowWithStep.version.id,
-            stepNameToTest: stepName,
-        })
-
-        const completedRun = await pollForRunCompletion(log, flowRun.id, projectId)
-
-        if (!isFlowRunStateTerminal({ status: completedRun.status, ignoreInternalError: false })) {
+function mapCodeResult(run: { id: string, status: FlowRunStatus, output?: unknown, errorMessage?: string | null, neverStarted?: boolean }): CodeActionRunResult {
+    switch (run.status) {
+        case FlowRunStatus.SUCCEEDED:
+            return { status: 'succeeded', runId: run.id, output: run.output }
+        case FlowRunStatus.TIMEOUT:
             return {
-                content: [{
-                    type: 'text',
-                    text: `⏳ Action still running after 120s. Run ID: ${completedRun.id} (status: ${completedRun.status}). Use ap_get_run to check results later.`,
-                }],
+                status: 'timeout',
+                runId: run.id,
+                errorMessage: run.neverStarted
+                    ? 'The code never started, so nothing ran. Safe to retry as-is.'
+                    : 'Code is still running after the time limit.',
             }
-        }
+        case FlowRunStatus.FAILED:
+            return { status: 'failed', runId: run.id, errorMessage: isNil(run.errorMessage) ? 'Code failed without an error message.' : summarizeActionError(run.errorMessage) }
+        default:
+            return { status: 'internal_error', runId: run.id, errorMessage: isNil(run.errorMessage) ? 'The code finished without returning anything.' : run.errorMessage }
+    }
+}
 
-        if (completedRun.status === FlowRunStatus.INTERNAL_ERROR && isNil(completedRun.steps)) {
-            return {
-                content: [{
-                    type: 'text',
-                    text: `❌ ${action.displayName} failed with INTERNAL_ERROR (no step data) — the engine crashed while loading or executing the piece. Run ID: ${completedRun.id}.`,
-                }],
-            }
-        }
+const FORMS_PIECE_NAME = '@activepieces/piece-forms'
 
-        return { content: [{ type: 'text', text: formatAdhocActionResult(completedRun, stepName, action.displayName) }] }
+function buildTriggerShapeHint(trigger: Step): string {
+    if (trigger.type !== FlowTriggerType.PIECE || trigger.settings.pieceName !== FORMS_PIECE_NAME) {
+        return ''
     }
-    catch (err) {
-        log.error({ err, projectId, flowId: flow.id }, 'executeAdhocAction failed')
-        return mcpUtils.mcpToolError('Failed to run action', err)
+    const note = 'Note: the Human Input / Web Form trigger camelCases each field label to build its output key (e.g. "Full Name" → "fullName"). Reference fields as {{trigger[\'output\'].<camelCaseKey>}}, never by the original label.'
+    const input = trigger.settings.input
+    const formInputs = isObject(input) && Array.isArray(input.inputs) ? input.inputs : []
+    const keyLines = formInputs
+        .filter((field): field is { displayName: string } => isObject(field) && typeof field.displayName === 'string')
+        .map((field) => `  - ${createKeyForFormInput(field.displayName)} (from "${field.displayName}")`)
+    if (keyLines.length === 0) {
+        return `${note}\n\n`
     }
-    finally {
-        flowService(log).delete({ id: flow.id, projectId }).catch(err => {
-            log.warn({ err, flowId: flow.id }, 'adhoc flow cleanup failed')
-        })
+    return `${note}\nExpected trigger output keys:\n${keyLines.join('\n')}\n\n`
+}
+
+// An empty result is the classic thrash trigger: the old note ("try broader parameters") pushed the
+// agent to re-run the SAME action with looser filters. When the action was a find-one, the real fix
+// is usually a different INSTRUMENT — switch to the app's list_*/search_* action — so redirect there.
+function emptyResultNote(actionName?: string): string {
+    const cardinality = isNil(actionName) ? 'other' : mcpUtils.classifyActionCardinality(actionName)
+    if (cardinality === 'single') {
+        return `Note: empty result. "${actionName}" returns a SINGLE match — if you meant to enumerate records, switch to this app's list/search action (e.g. list_records) rather than retrying this one. Otherwise confirm a connection (auth) is set and any required object/list id is resolved before treating this as "no data".`
     }
+    return 'Note: empty result. Before concluding there\'s no data: confirm a connection (auth) is set and any required object/list id is resolved; if you intended to enumerate, use a list/search action. Retrying the same call with looser filters rarely helps.'
 }
 
 function looksEmpty(output: unknown): boolean {
@@ -291,33 +385,82 @@ function looksEmpty(output: unknown): boolean {
     return false
 }
 
-function formatAdhocActionResult(run: FlowRun, stepName: string, displayName: string): string {
-    const steps = run.steps
-    if (isNil(steps) || typeof steps !== 'object') {
-        return `❌ ${displayName} — run ${run.id} completed with no step output (status: ${run.status}).`
+function summarizeActionError(errorMessage: unknown): string {
+    const friendly = tryParseFriendlyPieceError(errorMessage) ?? formatPieceError(errorMessage)
+    const base = friendly.apiMessage ?? friendly.message
+    const withStatus = isNil(friendly.status) ? base : `${base} (${friendly.status})`
+    return withStatus.length > ERROR_SUMMARY_MAX_LENGTH
+        ? `${withStatus.slice(0, ERROR_SUMMARY_MAX_LENGTH)}…`
+        : withStatus
+}
+
+function isHttpEnvelope(output: unknown): output is { status: number, headers?: unknown, body: unknown } {
+    return isObject(output) && typeof output['status'] === 'number' && 'body' in output
+}
+
+// custom_api_call returns the full HTTP envelope { status, headers, body }. The headers
+// (cloudflare/CORS/rate-limit noise) and the wrapping balloon the result and bury the data.
+// Keep just the body as the payload and surface the status compactly in the summary line.
+function slimCustomApiCallOutput(output: unknown): { payload: unknown, statusNote: string } {
+    if (!isHttpEnvelope(output)) {
+        return { payload: output, statusNote: '' }
     }
-    const step = (steps as Record<string, unknown>)[stepName]
-    if (isNil(step) || typeof step !== 'object') {
-        return `❌ ${displayName} — run ${run.id} completed with no step output (status: ${run.status}).`
+    const ok = output.status >= 200 && output.status < 300
+    return { payload: output.body, statusNote: ok ? '' : ` (HTTP ${output.status})` }
+}
+
+// The output is stringified into the tool result here, so this is the last place it can be trimmed
+// with its shape intact. Past this point it is one long string, and a consumer that has to shorten
+// it can only cut a prefix — which is how a five-email search arrived as 2KB of DKIM headers.
+function serializeOutput({ payload, summary }: { payload: unknown, summary: string }): string {
+    if (payload === undefined) return `${summary}(no output)`
+    const inline = inlineText(payload)
+    const size = isNil(inline) ? undefined : Buffer.byteLength(inline, 'utf8')
+    if (!isNil(inline) && size !== undefined && size <= MAX_TOOL_RESULT_BYTES) {
+        return `${summary}${inline}`
     }
-    const stepRecord = step as Record<string, unknown>
-    const status = stepRecord.status
-    const output = stepRecord.output
-    const errorMessage = stepRecord.errorMessage
-    if (status === StepOutputStatus.SUCCEEDED) {
-        const outStr = output === undefined
-            ? '(no output)'
-            : typeof output === 'string' ? output : JSON.stringify(output)
-        const base = `✅ ${displayName} completed (run ${run.id}).\n\n${outStr}`
-        if (looksEmpty(output)) {
-            return `${base}\n\nNote: No results matched. If the user expected data, try broader parameters (e.g., wider date range, fewer filters).`
+    const sizeNote = size === undefined ? '' : ` The full output was ${Math.round(size / 1024)}KB.`
+    const fitted = largeResultUtils.fitToBudget({
+        value: payload,
+        maxBytes: MAX_TOOL_RESULT_BYTES,
+        wrap: (json) => `${summary}${json}\n\n(Long values above are shortened and marked "…[N chars omitted]", not missing. Every field and record is still listed.${sizeNote} Ask for fewer items or a narrower filter to see a shortened value in full.)`,
+    })
+    return fitted ?? `${summary}The output was too large to include.${sizeNote} Retry with a narrower filter or fewer items.`
+}
+
+function inlineText(payload: unknown): string | null {
+    const { data } = tryCatchSync(() => typeof payload === 'string' ? payload : JSON.stringify(payload))
+    return data ?? null
+}
+
+export function formatPieceActionRunResult({ outcome, runId, displayName, actionName, fullOutput = false }: {
+    outcome: ActionRunResult
+    runId: string
+    displayName: string
+    actionName?: string
+    fullOutput?: boolean
+}): McpToolResult {
+    if (outcome.status === FlowRunStatus.SUCCEEDED) {
+        const { payload, statusNote } = actionName === 'custom_api_call'
+            ? slimCustomApiCallOutput(outcome.output)
+            : { payload: outcome.output, statusNote: '' }
+        const summary = `✅ ${displayName} completed (run ${runId})${statusNote}.`
+        if (fullOutput) {
+            const texts = [summary, inlineText(payload) ?? '(no output)', ...(looksEmpty(payload) ? [emptyResultNote(actionName)] : [])]
+            return { content: texts.map((text) => ({ type: 'text', text })) }
         }
-        return base
+        const text = serializeOutput({ payload, summary: `${summary}\n\n` })
+        if (looksEmpty(payload)) {
+            return { content: [{ type: 'text', text: `${text}\n\n${emptyResultNote(actionName)}` }] }
+        }
+        return { content: [{ type: 'text', text }] }
     }
-    const errStr = errorMessage === undefined
-        ? `status: ${String(status)}`
-        : typeof errorMessage === 'string' ? errorMessage : JSON.stringify(errorMessage)
-    return `❌ ${displayName} failed (run ${run.id}): ${errStr}\n\nRetry suggestion: Check the error above. If it mentions missing criteria, try adding a broad filter (e.g., after_date with a recent date, or a common search term). If it mentions auth, verify the connection.`
+    const summary = isNil(outcome.errorMessage) ? 'The step failed without an error message.' : summarizeActionError(outcome.errorMessage)
+    return {
+        content: [{ type: 'text', text: `❌ ${displayName} failed (run ${runId}): ${summary}\n\nRetry suggestion: Check the error above. If it mentions missing criteria, try adding a broad filter (e.g., after_date with a recent date, or a common search term). If it mentions auth, verify the connection.` }],
+        structuredContent: { errorSummary: summary, runId },
+        isError: true,
+    }
 }
 
 export async function pollForRunCompletion(log: FastifyBaseLogger, runId: string, projectId: string): Promise<FlowRun> {
@@ -395,8 +538,7 @@ function formatStepOutput(name: string, step: unknown): string {
     const parts = [`  - ${icon} ${name}${dur}`]
 
     if (status === StepOutputStatus.FAILED && errorMessage !== undefined) {
-        const errStr = typeof errorMessage === 'string' ? errorMessage : JSON.stringify(errorMessage)
-        parts.push(`    Error: ${errStr}`)
+        parts.push(`    Error: ${summarizeActionError(errorMessage)}`)
     }
     else if (output !== undefined) {
         const outStr = typeof output === 'string' ? output : JSON.stringify(output)
@@ -425,3 +567,9 @@ function isStepDataExpired(run: FlowRun): boolean {
     return isOutsideRetentionWindow(run.created, retentionDays)
 }
 
+export type CodeActionRunResult = {
+    status: 'succeeded' | 'failed' | 'timeout' | 'internal_error'
+    output?: unknown
+    errorMessage?: string
+    runId?: string
+}

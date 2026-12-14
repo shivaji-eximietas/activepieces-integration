@@ -1,18 +1,21 @@
+import { isNil, assertNotNullOrUndefined } from '@activepieces/core-utils';
 import {
-  isNil,
   FlowTriggerType,
+  Permission,
   UpdateRunProgressRequest,
-  assertNotNullOrUndefined,
 } from '@activepieces/shared';
 import { t } from 'i18next';
-import { useRef } from 'react';
 
 import { EditFlowOrViewDraftButton } from '@/app/builder/builder-header/flow-status/view-draft-or-edit-flow-button';
-import { useBuilderStateContext } from '@/app/builder/builder-hooks';
+import {
+  useBuilderStateContext,
+  useBuilderStore,
+} from '@/app/builder/builder-hooks';
 import { ChatDrawerSource } from '@/app/builder/types';
 import { flowRunUtils } from '@/features/flow-runs';
 import { flowHooks } from '@/features/flows';
 import { pieceSelectorUtils } from '@/features/pieces';
+import { useAuthorization } from '@/hooks/authorization-hooks';
 
 import { AboveTriggerButton } from './above-trigger-button';
 
@@ -22,20 +25,22 @@ const TestFlowWidget = () => {
     flowVersion,
     readonly,
     hideTestWidget,
-    run,
     setRun,
     publishedVersionId,
+    startTestRunSubscription,
   ] = useBuilderStateContext((state) => [
     state.setChatDrawerOpenSource,
     state.flowVersion,
     state.readonly,
     state.hideTestWidget,
-    state.run,
     state.setRun,
     state.flow.publishedVersionId,
+    state.startTestRunSubscription,
   ]);
-  const runRef = useRef(run);
-  runRef.current = run;
+  const builderStore = useBuilderStore();
+
+  const { checkAccess } = useAuthorization();
+  const userHasPermissionToRun = checkAccess(Permission.WRITE_RUN);
 
   const triggerHasSampleData =
     flowVersion.trigger.type === FlowTriggerType.PIECE &&
@@ -56,21 +61,17 @@ const TestFlowWidget = () => {
       isForManualTrigger: isManualTrigger,
       onUpdateRun: (response: UpdateRunProgressRequest) => {
         assertNotNullOrUndefined(response.flowRun, 'flowRun');
-        const steps = runRef.current?.steps ?? {};
-        const startTime =
-          response.flowRun.startTime ?? runRef.current?.startTime;
-        if (!isNil(response.step)) {
-          const updatedSteps = flowRunUtils.updateRunSteps(
-            steps,
-            response.step?.name,
-            response.step?.path,
-            response.step?.output,
-          );
-          setRun(
-            { ...response.flowRun, startTime, steps: updatedSteps },
-            flowVersion,
-          );
-        }
+        const currentRun = builderStore.getState().run;
+        const previousSteps = currentRun?.steps ?? {};
+        const startTime = response.flowRun.startTime ?? currentRun?.startTime;
+        const steps = isNil(response.step)
+          ? previousSteps
+          : flowRunUtils.updateRunSteps(
+              previousSteps,
+              response.step.name,
+              response.step.path,
+              response.step.output,
+            );
         setRun({ ...response.flowRun, startTime, steps }, flowVersion);
       },
     });
@@ -107,10 +108,16 @@ const TestFlowWidget = () => {
     );
   }
 
+  // Starting a manual run requires WRITE_RUN (enforced server-side). Hide the action
+  // from users who lack it so they cannot fire a run the server would reject.
+  if (isManualTrigger && !userHasPermissionToRun) {
+    return null;
+  }
+
   return (
     <AboveTriggerButton
       onClick={() => {
-        runFlow();
+        runFlow(startTestRunSubscription());
       }}
       text={isManualTrigger ? t('Run Flow') : t('Test Flow')}
       disable={!triggerHasSampleData && !isManualTrigger}

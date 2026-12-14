@@ -14,7 +14,7 @@
     import { imageGenerationAction } from './lib/actions/image-generation';
     import { textToSpeechAction } from './lib/actions/text-to-speech';
     import { HttpMethod, httpClient } from '@activepieces/pieces-common';
-import { PieceCategory } from "@activepieces/shared";
+import { PieceCategory } from '@activepieces/pieces-framework';
 
     export const edenAiAuth = PieceAuth.SecretText({
       displayName: 'Eden AI API Key',
@@ -46,7 +46,7 @@ import { PieceCategory } from "@activepieces/shared";
     export const edenAi = createPiece({
       displayName: "Eden AI",
       auth: edenAiAuth,
-      minimumSupportedRelease: '0.36.1',
+      minimumSupportedRelease: '0.88.2',
       logoUrl: "https://cdn.activepieces.com/pieces/eden-ai.png",
       authors: ["sparkybug"],
       description: "Eden AI is a platform that provides a range of AI services, including text generation, summarization, translation, and more.",
